@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Public lookup semantics and their characterization.
+--
+-- The mathematical lookup collects all matches and classifies the list.
+-- The implementation advances a three-state accumulator. The proof connects
+-- these independently defined operations.
+--
+-- Generated enum constructors follow the precedent in upstream
+-- rattle/tests/programs/queue/tree/specs/Scans.antt:4-9.
+-- Coilson's tree type is imported as in coilson/specs/Read.antt:7-13.
+
+pub mod Budget
+
+from Prim.Native.Nat use ℕ
+from Rattle.coilson.types use tree-Json as Json
+from Rattle.json_checked.types use Lookup, Missing, Found, Duplicate
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, false, true, false≢true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Pair : Type 0
+Pair = Bytes × Json
+
+-- ---- Mathematical specification
+
+abbrev pub keep : Bool → Json → List Json → List Json
+keep false _ xs = xs
+keep true v xs = v ∷ xs
+
+abbrev pub hits : Bytes → List Pair → List Json
+hits key [] = []
+hits key (p ∷ ps) =
+    keep (text_eq p.0 key) p.1 (hits key ps)
+
+abbrev pub classify : List Json → Lookup Json
+classify [] = Missing
+classify [ v ] = Found v
+classify (_ ∷ _ ∷ _) = Duplicate
+
+-- Project the borrowed runtime result to its mathematical value.
+-- Compare rattle/library/std/specs/Collections/Hashed.antt:30-32.
+
+abbrev pub observe : Lookup (RefValue Json) → Lookup Json
+observe Missing = Missing
+observe (Found p) = Found p.now
+observe Duplicate = Duplicate
+
+-- ---- Characterization independent of the accumulator
+--
+-- Matches uses propositional equality of complete byte lists.
+-- Every matching occurrence contributes its value, in order.
+-- Every omitted occurrence has a provably different name.
+
+abbrev pub Matches : Bytes → List Pair → List Json → Type 0
+Matches key [] vs = vs ≡ []
+Matches key (p ∷ ps) vs =
+    ((p.0 ≡ key)
+      × (rest : List Json)
+      × (vs ≡ p.1 ∷ rest)
+      × Matches key ps rest)
+    ⊎ ((p.0 ≢ key) × Matches key ps vs)
+
+abbrev pub Shape : Lookup Json → List Json → Type 0
+Shape Missing xs = xs ≡ []
+Shape (Found v) xs = xs ≡ [ v ]
+Shape Duplicate xs =
+    (a : Json) × (b : Json) × (rest : List Json)
+    × (xs ≡ a ∷ b ∷ rest)
+
+-- text_eq-eq is the bridge between the executable comparison and
+-- propositional list equality.
+-- rattle/library/core/specs/Lemmas/Text/Pattern.antt:21-25
+-- antt/lib/src/Bool.antt:71-75
+
+pub exact-hits : (key : Bytes) (ps : List Pair)
+    → Matches key ps (hits key ps)
+exact-hits key [] = refl
+exact-hits key (p ∷ ps) =
+    go (text_eq p.0 key) refl (exact-hits key ps)
+  where
+    go : (b : Bool)
+        → text_eq p.0 key ≡ b
+        → Matches key ps (hits key ps)
+        → Matches key (p ∷ ps) (keep b p.1 (hits key ps))
+    go true same ih =
+        inl ((text_eq-eq p.0 key).0 same, hits key ps, refl, ih)
+    go false different ih =
+        inr (
+          (λ same. false≢true (sym different ∙ (text_eq-eq p.0 key).1 same)),
+          ih)
+
+pub classified : (xs : List Json) → Shape (classify xs) xs
+classified [] = refl
+classified [ v ] = refl
+classified (a ∷ b ∷ rest) = (a, b, rest, refl)
+
+-- A caller can apply this directly to unique's ensures clause.
+-- Found identifies the sole matching subtree. Duplicate supplies two
+-- occurrences, whose values need not differ.
+
+pub characterize : (key : Bytes) (ps : List Pair) (r : Lookup Json)
+    → r ≡ classify (hits key ps)
+    → (xs : List Json) × Matches key ps xs × Shape r xs
+characterize key ps r correct =
+    (hits key ps,
+     exact-hits key ps,
+     subst (λ answer. Shape answer (hits key ps))
+       (sym correct) (classified (hits key ps)))
+
+-- ---- Implementation transition
+--
+-- No counts, indices or allocation are required by the runtime scan.
+
+abbrev pub update : Bool → Json → Lookup Json → Lookup Json
+update false _ state = state
+update true v Missing = Found v
+update true _ (Found _) = Duplicate
+update true _ Duplicate = Duplicate
+
+-- Finish a partial scan given the list of hits that remain.
+-- This is used only in the invariant and its proof.
+
+abbrev pub finish : Lookup Json → List Json → Lookup Json
+finish Missing xs = classify xs
+finish (Found v) [] = Found v
+finish (Found _) (_ ∷ _) = Duplicate
+finish Duplicate _ = Duplicate

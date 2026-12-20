@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Check JSON
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mutations:
+        description: Recheck deliberate defects in fresh workspaces
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      IMAGE: ghcr.io/martinshane/rattle-toolchain@sha256:31c9d8ccd5b2340cdeeaab08a767a8aa426a063632bd0c123c2c7d358234e137
+      REV: 2d7e38c153ea8cd4dddeb8e41cc216ddd5085c11
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Verify source and notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -qm1 avx2 /proc/cpuinfo
+          grep MemTotal /proc/meminfo
+
+          upstream="$RUNNER_TEMP/coilson"
+          git init -q "$upstream"
+
+          git -C "$upstream" fetch --no-tags --depth=1 \
+            https://github.com/iluebbe/coilson.git "$REV"
+
+          test "$(git -C "$upstream" rev-parse FETCH_HEAD)" = "$REV"
+
+          python3 -IB scripts/verify_coilson.py "$upstream" .
+
+          git --no-replace-objects -C "$upstream" show "$REV:LICENSE" \
+            | cmp - LICENSE
+
+          git --no-replace-objects -C "$upstream" show "$REV:NOTICE" \
+            | cmp - third_party/coilson/NOTICE
+
+          test -s NOTICE
+
+      # scripts/check.sh runs tests/coilson_differential.py against coilson_cli.
+      - name: Recheck linked programs, tests and independent module
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker pull --platform linux/amd64 "$IMAGE"
+
+          for mode in project downstream; do
+            git archive HEAD | docker run --rm --init -i \
+              --platform linux/amd64 \
+              -w /opt/site "$IMAGE" bash -euc \
+              'tar -xf -; exec bash scripts/check.sh "$1"' check "$mode"
+          done
+
+      - name: Recheck deliberate defects
+        if: github.event_name == 'workflow_dispatch' && inputs.mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for script in mutations result_mutations; do
+            git archive HEAD | docker run --rm --init -i \
+              --platform linux/amd64 \
+              -w /opt/site "$IMAGE" bash -euc \
+              'tar -xf -; exec python3 -IB "scripts/$1.py"' check "$script"
+          done

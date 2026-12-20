@@ -1,0 +1,32 @@
+rattle-json
+
+This project is distributed under the Apache License, Version 2.0.
+The complete license is in LICENSE.
+
+Coilson
+Copyright 2026 the coilson authors
+
+This distribution includes the unmodified coilson/ and cli/ source
+directories from https://github.com/iluebbe/coilson at revision
+2d7e38c153ea8cd4dddeb8e41cc216ddd5085c11.
+
+Coilson supplies the JSON parser, serializer, tree representation
+and associated specifications and proofs.
+
+The original Coilson notice is reproduced in third_party/coilson/NOTICE.
+The JSONTestSuite archive mentioned in that notice is not included in
+this distribution.
+
+Rattle
+Copyright 2026 Anthropic PBC
+
+This product includes software developed at Anthropic PBC.
+
+The bounded input example and its IO proof files contain adaptations
+of the Rattle zlib CLI and related examples from
+https://github.com/anthropics/rattle at revision
+3237c1496bb7566637d2bacf51c67d8c984d4e56.
+
+The adapted files identify the original sources and modifications.
+The Rattle toolchain and standard library are separate dependencies.
+Their licenses and notices accompany the toolchain distribution.

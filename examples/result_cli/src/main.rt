@@ -1,0 +1,158 @@
+// Copyright 2026 Anthropic PBC
+// Modifications Copyright 2026 Shane Martin
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from rattle/examples/zlib/cli/src/lib.rt:28-48 and rattle/examples/zlib/decompress/src/main.rt:8-35.
+// Added a fixed input buffer, early overflow refusal and checked JSON selection.
+
+//! Extract one unambiguous decoded root member named "result".
+//!
+//! Input is a byte stream on descriptor 0. Output is compact JSON on
+//! descriptor 1, without a trailing newline.
+//!
+//! Exit statuses:
+//! 0 success
+//! 1 system call failure
+//! 2 oversized input, invalid JSON or non-object root
+//! 3 missing result
+//! 4 duplicate result
+//! 5 writer refusal
+
+#![targets("x86_64-linux")]
+
+use coilson::Json;
+use json_checked::{Lookup, read_at_most, unique, write_at_most};
+use std::io;
+
+ghost { from Rattle.cli.specs.Filter use OnCourse };
+ghost { from Rattle.std.specs.System.Io use Own, all_calls };
+ghost { from Rattle.json_checked.specs use observe, classify, hits };
+
+const CAP: usize = 65536;
+
+// The separate cap permits a direct executable test of status 5.
+// The public CLI always passes CAP.
+
+#[total]
+fn render(value: &Json, cap: usize) -> Result<Vec<u8>, u8>
+    ensures { specs.Render value.now cap result }
+{
+    match write_at_most(value, cap) {
+        None => return Err(5),
+        Some(bytes) => return Ok(bytes),
+    }
+}
+
+#[total]
+fn decide(choice: Lookup<&Json>) -> Result<Vec<u8>, u8>
+    ensures { specs.Choice (observe choice) result }
+{
+    match choice {
+        Lookup::Missing => return Err(3),
+        Lookup::Duplicate => return Err(4),
+        Lookup::Found(value) => return render(value, CAP),
+    }
+}
+
+// The local lookup contract spells out the requested key.
+// The public projection fixes its own key in specs/Lib.antt.
+
+#[total]
+fn find<'a>(fields: &'a [(String, Json)]) -> Lookup<&'a Json>
+    ensures { observe result ≡ classify (hits [ 114, 101, 115, 117, 108, 116 ] fields.now) }
+{
+    unique(fields, "result")
+}
+
+#[total]
+fn project(fields: &[(String, Json)]) -> Result<Vec<u8>, u8>
+    ensures { specs.Choice (specs.wanted fields.now) result }
+{
+    let chosen = find(fields);
+    decide(chosen)
+}
+
+#[total]
+fn route(tree: &Json) -> Result<Vec<u8>, u8>
+    ensures { specs.Route tree.now result }
+{
+    match tree {
+        Json::Object(members) => {
+            let fields = members.as_slice();
+            return project(fields);
+        }
+        Json::Null => return Err(2),
+        Json::Bool(_) => return Err(2),
+        Json::Number(_) => return Err(2),
+        Json::String(_) => return Err(2),
+        Json::Array(_) => return Err(2),
+    }
+}
+
+#[total]
+fn dispatch(root: Option<Json>) -> Result<Vec<u8>, u8>
+    ensures { specs.Decoded root result }
+{
+    match root {
+        None => return Err(2),
+        Some(tree) => return route(&tree),
+    }
+}
+
+#[total]
+fn select(raw: &[u8]) -> Result<Vec<u8>, u8>
+    ensures { specs.Selected raw.now result }
+{
+    let root = read_at_most(raw, CAP);
+    dispatch(root)
+}
+
+// One byte of lookahead distinguishes exact-cap EOF from overflow.
+// No read is issued with an empty buffer.
+//
+// rattle/library/alloc/src/vec/zeroed.rt:20-27
+// rattle/library/std/src/io.rt:80-97
+
+#[never_panics]
+fn acquire() -> Option<Vec<u8>>
+    requires io { [] ≡ io.old }
+    always io { Own (OnCourse λ _ _. ⊥) io.log }
+    ensures io { specs.Got io.new result }
+{
+    let mut buffer = Vec::zeroed(65537);
+    let mut filled = 0;
+    'fill: loop {
+        if filled == 65537 {
+            return Some(buffer);
+        }
+        let Ok(count) = io::read(0, &mut buffer[filled..]) else {
+            return None;
+        };
+        if count == 0 {
+            buffer.truncate(filled);
+            return Some(buffer);
+        }
+        filled += count;
+    }
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { Own (OnCourse specs.Success) io.log }
+    ensures io { specs.Ends result (all_calls io.log) }
+{
+    let Some(raw) = acquire() else { return 1 };
+    if raw.len() > CAP {
+        return 2;
+    }
+    let source = raw.as_slice();
+    match select(source) {
+        Err(code) => return code,
+        Ok(bytes) => {
+            let out = bytes.as_slice();
+            return cli::write_output(out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

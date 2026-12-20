@@ -1,0 +1,27 @@
+-- Copyright 2026 Anthropic PBC
+-- Modifications Copyright 2026 Shane Martin
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from rattle/examples/zlib/cli/proofs/Invariants.antt:15-19.
+-- Added the fixed probe-buffer length.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.result_cli.crate.given {𝓁} as given
+from Prim.Native.Nat use ◌≤◌
+from Rattle.cli.specs use Moved
+from native.List use length, take
+from std.List use []
+from std.Path use ◌≡◌
+
+-- The filled prefix is exactly the input transferred so far.
+-- The remaining buffer may change on a read, even a failed read.
+-- rattle/library/std/src/io.rt:80-95.
+
+abbrev pub acquire : given.acquire-given
+acquire = record {
+  fill = λ now.
+      Moved now.io.now (take now.filled now.buffer) []
+      × (now.filled ≤ length now.buffer)
+      × (length now.buffer ≡ 65537);
+}

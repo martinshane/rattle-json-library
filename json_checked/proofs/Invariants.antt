@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The remaining iterator models the unvisited suffix of the member slice.
+-- The accumulator plus the hits in that suffix always gives exactly the
+-- classification of all original hits.
+--
+-- Upstream rattle/compiler/proving/derivation/README.md:39-40,53,70-72
+-- Coilson coilson/proofs/Invariants.antt:1-19,65-70,90-98
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.json_checked.crate.given {𝓁} as given
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.coilson.types use tree-Json as Json
+use Rattle.coilson.specs.Write as W
+use Rattle.json_checked.specs.Budget as B
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.List use List
+from std.Option use Option
+from Rattle.json_checked.specs use classify, finish, hits, observe
+from std.Path use ◌≡◌
+
+abbrev pub unique : given.unique-given
+unique = record {
+  loop-item = λ now.
+      finish (observe now.state) (hits now.name.now now.item-iterator)
+      ≡ classify (hits now.name.now now.members.now);
+}
+
+-- rattle/compiler/proving/derivation/README.md:39-42
+-- At fixed d the order is items/members, element/member, measure,
+-- array/object. Only the last pair calls back at d - 1.
+abbrev pub budget-measure-size : RefValue Json → ℕ → ℕ → ℕ
+budget-measure-size _ d _ = 4 * d + 1
+
+abbrev pub budget-array-size : RefValue (List Json) → ℕ → ℕ → ℕ
+budget-array-size _ d _ = 4 * d
+
+abbrev pub budget-object-size : RefValue (List B.Pair) → ℕ → ℕ → ℕ
+budget-object-size _ d _ = 4 * d
+
+abbrev pub budget-items-size : RefValue (List Json) → ℕ → ℕ → ℕ
+budget-items-size _ d _ = 4 * d + 3
+
+abbrev pub budget-members-size : RefValue (List B.Pair) → ℕ → ℕ → ℕ
+budget-members-size _ d _ = 4 * d + 3
+
+abbrev pub budget-element-size : RefValue Json → ℕ → ℕ → ℕ
+budget-element-size _ d _ = 4 * d + 2
+
+abbrev pub budget-member-size : RefValue B.Pair → ℕ → ℕ → ℕ
+budget-member-size _ d _ = 4 * d + 2
+
+-- coilson/specs/Write.antt:27-32 and coilson/proofs/Invariants.antt:100-103
+abbrev pub budget-quoted : given.budget-quoted-given
+budget-quoted = record {
+  loop-byte = λ now.
+      length (W.string now.text.now) + now.left
+      ≡ now.cap + length (W.escaped_all now.byte-iterator);
+}
+
+-- A proof for any result on the unvisited suffix yields that same
+-- result on the original slice, including early refusal.
+abbrev pub budget-items : given.budget-items-given
+budget-items = record {
+  loop-x = λ now. (r : Option ℕ) →
+      B.Items now.d now.x-iterator now.left r →
+      B.Items now.d now.xs.now now.cap r;
+}
+
+abbrev pub budget-members : given.budget-members-given
+budget-members = record {
+  loop-p = λ now. (r : Option ℕ) →
+      B.Members now.d now.p-iterator now.left r →
+      B.Members now.d now.xs.now now.cap r;
+}

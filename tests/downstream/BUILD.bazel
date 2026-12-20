@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Both crates are direct dependencies. There is exactly one crate
+# named coilson in the dependency graph.
+#
+# rattle/bazel/rules.bzl:6-8,18-19,102-107.
+
+rattle_binary(
+    name = "probe",
+    deps = [
+        "@rattle//library/std",
+        "@rattle_json//coilson:coilson",
+        "@rattle_json//json_checked:json_checked",
+    ],
+)

@@ -1,0 +1,113 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Proofs for bounded reading, decoded-name lookup and integer conversion.
+-- Combining the lookup state with matches in the unvisited suffix
+-- gives the classification for the entire object.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+pub mod Budget
+mod Lookup
+pub mod RoundTrip
+
+use Rattle.json_checked.crate.needs {𝓁} as needs
+from Rattle.json_checked.crate.proofs.Lookup use advance, finish-empty
+from Rattle.json_checked.specs use classify, finish, hits, observe, update
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use Err, Ok, Result, None, Some, Option
+from std.List use [], ◌∷◌
+from std.Logic use ◌↔◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Handles the two bounded-read branches, the individual visit arms,
+-- iterator finiteness and decrease, and the initial lookup invariant.
+-- rattle/compiler/proving/derivation/README.md:39-40,61-76
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Lookup
+
+-- The iterator's Some case identifies the old suffix as the current
+-- member followed by the new suffix.
+-- coilson/proofs/Goals.antt:789-796 uses these same slice iterator facts.
+--
+-- The final grind combines visit's local transition contract with the
+-- independent definition of hits over complete decoded names.
+
+pub unique-loop-item-preserved : needs.unique-loop-item-preserved-goal
+unique-loop-item-preserved known =
+    let p = known.in-Some.field-0.now in
+    let tail = known.borrow-next.new in
+    let key = known.args.name.now in
+    let state = observe known.loop-item.state in
+    let first : known.loop-item.item-iterator ≡ p ∷ tail =
+      grind only (known.next.ensures.value, known.in-Some.is) in
+    let moved :
+        finish (update (text_eq p.0 key) p.1 state) (hits key tail)
+        ≡ classify (hits key known.args.members.now) =
+      advance (text_eq p.0 key) p.1 state (hits key tail)
+      ∙ ap (λ ps. finish state (hits key ps)) (sym first)
+      ∙ known.loop-item.invariant in
+    grind_qf (moved)
+
+-- On the None arm there are no remaining members.
+-- The corresponding iterator exit pattern is illustrated in upstream
+-- rattle/compiler/encoding/proofs/Answers/Paged/Writer.antt:228-236.
+
+pub unique-returns : needs.unique-returns-goal
+unique-returns known =
+    let state = observe known.loop-item.state in
+    let key = known.args.name.now in
+    let done : known.loop-item.item-iterator ≡ [] =
+      grind only (known.next.ensures.value, known.in-None.is) in
+    sym (finish-empty state)
+    ∙ ap (λ ps. finish state (hits key ps)) (sym done)
+    ∙ known.loop-item.invariant
+
+-- ---- Integer conversions
+
+-- Result::ok preserves exactly the successful payloads.
+-- rattle/library/core/src/result.rt:60-69
+-- rattle/logic/generated/src/Prelude.antt:21-27,47-49
+
+ok-exact : {A E : Type 0} (r : Result A E) (out : Option A) (v : A)
+    → out ≡ elim r [ Ok x ↦ Some x | Err _ ↦ None ]
+    → (out ≡ Some v) ↔ (r ≡ Ok v)
+ok-exact (Ok _) _ _ is =
+    (λ e. cc only (is, e), λ e. cc only (is, e))
+ok-exact (Err _) _ _ is =
+    (λ e. absurd (cc only (is, e)), λ e. absurd (cc only e))
+
+-- Number::as_str exposes precisely the original number text.
+-- coilson/src/number.rt:29-33
+--
+-- The parse contract specializes FromStr's ghost member.
+-- rattle/library/core/src/str/parse.rt:15-27,84-91,124-131
+-- rattle/library/core/specs/Numbers/Decimal.antt:47-66
+--
+-- For the generated parse and as_str facts, see
+-- rattle/tests/programs/text/proofs/Lib.antt:15-25 and
+-- rattle/compiler/types/proofs/Answers/FullName.antt:161-188.
+--
+-- The let binding named text gives the call the name as_str-text.
+-- rattle/compiler/proving/derivation/README.md:84-99
+
+pub as_u64-returns : needs.as_u64-returns-goal
+as_u64-returns known v =
+    let eq = ok-exact known.parse.result known.ok.result v
+          known.ok.ensures.value in
+    let parsed = known.parse.ensures.value v in
+    rw (← known.as_str-text.ensures.value)
+      (λ e. parsed.0 (eq.0 e),
+       λ h. eq.1 (parsed.1 h))
+
+pub as_i64-returns : needs.as_i64-returns-goal
+as_i64-returns known v =
+    let eq = ok-exact known.parse.result known.ok.result v
+          known.ok.ensures.value in
+    let parsed = known.parse.ensures.value v in
+    rw (← known.as_str-text.ensures.value)
+      (λ e. parsed.0 (eq.0 e),
+       λ h. eq.1 (parsed.1 h))

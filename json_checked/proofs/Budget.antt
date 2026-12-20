@@ -1,0 +1,506 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Exact accounting for arbitrary Coilson trees.
+--
+-- The public contract is in specs/Budget.antt. This module supplies
+-- arithmetic composition laws and answers the generated traversal goals.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Budget {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.json_checked.crate.needs {𝓁} as needs
+use Rattle.json_checked.specs.Budget as B
+use Rattle.coilson.specs.Read as R
+use Rattle.coilson.specs.Write as W
+from Rattle.coilson.types use
+    tree-Json as Json,
+    tree-Json-list-back as Items-back,
+    tree-Json-Object-pair-list-back as Members-back
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌≤◌
+from native.List use length, length-append
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- ---- Paying a fixed prefix
+--
+-- If the prefix has already been paid, the remaining computation
+-- decides the entire original payment in both directions.
+
+paid-front :
+    (F U : Type 0) (price n total cap left : ℕ) (r : Option ℕ)
+    → total ≡ price + n
+    → price + left ≡ cap
+    → B.Pay F U n left r
+    → B.Pay F U total cap r
+paid-front F U price n total cap left none size paid refused =
+    λ all. refused (all.0, all.1, omega only (size, paid, all.2))
+paid-front F U price n total cap left (some spare) size paid ok =
+    (ok.0, ok.1, omega only (size, paid, ok.2))
+
+-- ---- Paying an object name before the child
+--
+-- The two fixed bytes are the comma slot and colon.
+-- coilson/specs/Write.antt:52-61.
+--
+-- coilson/specs/Read.antt:239-244,269-274 places the name's
+-- UTF-8 evidence alongside that of its value.
+
+paid-key :
+    (F K U : Type 0) (key n cap left : ℕ) (r : Option ℕ)
+    → K
+    → 2 + key + left ≡ cap
+    → B.Pay F U n left r
+    → B.Pay F (K × U) (2 + key + n) cap r
+paid-key F K U key n cap left none valid paid refused =
+    λ all. refused (all.0, all.1.1, omega only (paid, all.2))
+paid-key F K U key n cap left (some spare) valid paid ok =
+    (ok.0, (valid, ok.1), omega only (paid, ok.2))
+
+-- ---- Sequential composition
+--
+-- A failed head forces failure. A successful head leaves exactly
+-- the budget against which to decide the suffix.
+
+abbrev After :
+    Type 0 → Type 0 → ℕ → Option ℕ → Option ℕ → Type 0
+After G V n none r = r ≡ none
+After G V n (some left) r = B.Pay G V n left r
+
+chain :
+    (F U G V : Type 0) (m n total cap : ℕ)
+    → total ≡ m + n
+    → (s r : Option ℕ)
+    → B.Pay F U m cap s
+    → After G V n s r
+    → B.Pay (F × G) (U × V) total cap r
+chain F U G V m n total cap size none r refused stop =
+    subst (B.Pay (F × G) (U × V) total cap) (sym stop)
+      (λ all. refused (all.0.0, all.1.0,
+        omega only (size, all.2)))
+chain F U G V m n total cap size (some left) none head refused =
+    λ all. refused (all.0.1, all.1.1,
+      omega only (size, head.2, all.2))
+chain F U G V m n total cap size (some left) (some spare) head tail =
+    ((head.0, tail.0), (head.1, tail.1),
+      omega only (size, head.2, tail.2))
+
+-- ---- Length equations
+--
+-- native.List.length-append is in
+-- antt/lib/native/src/List.antt:65-67.
+--
+-- The conversion of a slice head and tail to Coilson's recursive
+-- constructors is definitional. See the same reductions in
+-- coilson/proofs/WriteLaws.antt:34-44.
+
+string-size :
+    (text : B.Bytes)
+    → length (W.string text) ≡ 2 + length (W.escaped_all text)
+string-size text =
+    omega only (length-append (W.escaped_all text) [ 34 ])
+
+array-size :
+    (xs : List Json)
+    → length (W.write (B.arr xs))
+      ≡ B.fee (length xs) + B.item-bytes xs
+array-size [] = refl
+array-size (x ∷ xs) =
+    let fee : B.fee (length (x ∷ xs)) ≡ 1 = grind in
+    omega only (fee,
+      length-append (W.write x ++ W.more_items (Items-back xs)) [ 93 ])
+
+object-size :
+    (xs : List B.Pair)
+    → length (W.write (B.obj xs))
+      ≡ B.fee (length xs) + B.member-bytes xs
+object-size [] = refl
+object-size (p ∷ xs) =
+    let fee : B.fee (length (p ∷ xs)) ≡ 1 = grind in
+    omega only (fee,
+      length-append
+        ((W.string p.0 ++ 58 ∷ W.write p.1)
+           ++ W.more_members (Members-back xs))
+        [ 125 ])
+
+-- ---- One array entry or object member
+--
+-- coilson/specs/Write.antt:47-61.
+-- coilson/specs/Read.antt:235-250,265-274.
+
+item-step :
+    (d : ℕ) (x : Json) (xs : List Json) (cap : ℕ)
+    → (s r : Option ℕ)
+    → B.Element d x cap s
+    → After (R.ItemsFit d (Items-back xs)) (R.ListIsUtf8 xs)
+        (B.item-bytes xs) s r
+    → B.Items d (x ∷ xs) cap r
+item-step d x xs cap =
+    let size :
+        B.item-bytes (x ∷ xs)
+        ≡ (1 + length (W.write x)) + B.item-bytes xs =
+      omega only (length-append (W.write x)
+        (W.more_items (Items-back xs))) in
+    chain (R.Fits d x) (R.AreUtf8 x)
+      (R.ItemsFit d (Items-back xs)) (R.ListIsUtf8 xs)
+      (1 + length (W.write x)) (B.item-bytes xs)
+      (B.item-bytes (x ∷ xs)) cap size
+
+member-step :
+    (d : ℕ) (p : B.Pair) (xs : List B.Pair) (cap : ℕ)
+    → (s r : Option ℕ)
+    → B.Member d p cap s
+    → After (R.MembersFit d (Members-back xs))
+        (R.MemberListIsUtf8 xs) (B.member-bytes xs) s r
+    → B.Members d (p ∷ xs) cap r
+member-step d p xs cap =
+    let size :
+        B.member-bytes (p ∷ xs)
+        ≡ (2 + length (W.string p.0) + length (W.write p.1))
+          + B.member-bytes xs =
+      omega only (
+        length-append (W.string p.0) (58 ∷ W.write p.1),
+        length-append (W.string p.0 ++ 58 ∷ W.write p.1)
+          (W.more_members (Members-back xs))) in
+    chain (R.Fits d p.1) (IsUtf8 p.0 × R.AreUtf8 p.1)
+      (R.MembersFit d (Members-back xs)) (R.MemberListIsUtf8 xs)
+      (2 + length (W.string p.0) + length (W.write p.1))
+      (B.member-bytes xs) (B.member-bytes (p ∷ xs)) cap size
+
+-- ---- Generated scalar goals
+--
+-- The existing default_tactic handles the guards, subtraction
+-- safety, width's individual branches and frame's two branches.
+--
+-- rattle/library/core/specs/Lemmas/Auto.antt:18-21.
+-- coilson/specs/Write.antt:17-25.
+
+pub budget-charge-returns : needs.budget-charge-returns-goal
+budget-charge-returns k =
+    (record {}, record {}, omega)
+
+-- String::as_bytes establishes both the byte model and IsUtf8.
+-- rattle/library/std/src/string.rt:121-125.
+--
+-- The invariant initially reserves the two quotes. The remaining
+-- escaped suffix is counted against the unspent budget.
+
+pub budget-quoted-returns-then-cap-lt2 :
+    needs.budget-quoted-returns-then-cap-lt2-goal
+budget-quoted-returns-then-cap-lt2 k all =
+    omega only (k.if-cap-lt2.is, all.2,
+      string-size k.args.text.now)
+
+pub budget-quoted-loop-byte-init :
+    needs.budget-quoted-loop-byte-init-goal
+budget-quoted-loop-byte-init k =
+    let size = string-size k.args.text.now in
+    grind (size)
+
+-- Slice iterator facts follow the pattern in
+-- coilson/proofs/Goals.antt:789-796 and
+-- json_checked/proofs/Lib.antt:39-53.
+
+pub budget-quoted-loop-byte-preserved :
+    needs.budget-quoted-loop-byte-preserved-goal
+budget-quoted-loop-byte-preserved k =
+    let c = k.in-Some.field-0.now in
+    let tail = k.borrow-next.new in
+    let first : k.loop-byte.byte-iterator ≡ c ∷ tail =
+      grind only (k.next.ensures.value, k.in-Some.is) in
+    let before = rw first at k.loop-byte.invariant in
+    let paid = rw k.in_ok-spare.is at k.charge-spare.ensures.value in
+    let split = length-append (W.escaped c) (W.escaped_all tail) in
+    omega only (before, paid.2, split, k.width-cost.ensures.value)
+
+pub budget-quoted-returns-in_err-spare :
+    needs.budget-quoted-returns-in_err-spare-goal
+budget-quoted-returns-in_err-spare k all =
+    let c = k.in-Some.field-0.now in
+    let tail = k.borrow-next.new in
+    let first : k.loop-byte.byte-iterator ≡ c ∷ tail =
+      grind only (k.next.ensures.value, k.in-Some.is) in
+    let before = rw first at k.loop-byte.invariant in
+    let refused = rw k.in_err-spare.is at k.charge-spare.ensures.value in
+    let split = length-append (W.escaped c) (W.escaped_all tail) in
+    refused (record {}, record {},
+      omega only (before, all.2, split, k.width-cost.ensures.value))
+
+pub budget-quoted-returns : needs.budget-quoted-returns-goal
+budget-quoted-returns k =
+    let done : k.loop-byte.byte-iterator ≡ [] =
+      grind only (k.next.ensures.value, k.in-None.is) in
+    let end = rw done at k.loop-byte.invariant in
+    (record {}, k.as_bytes-bytes.ensures.is_utf8, omega only end)
+
+-- Number::new is the deciding operation for IsNumber.
+-- coilson/src/number.rt:13-18,29-33.
+-- coilson/specs/Number.antt:60-66.
+-- rattle/library/core/src/str.rt:88-92.
+
+pub budget-number-returns-in-None :
+    needs.budget-number-returns-in-None-goal
+budget-number-returns-in-None k all =
+    let refused = rw (k.in-None.is, k.as_str-text.ensures.value)
+      at k.new.ensures.value in
+    refused all.0
+
+pub budget-number-returns-in-Some :
+    needs.budget-number-returns-in-Some-goal
+budget-number-returns-in-Some k =
+    let ok = rw (k.in-Some.is, k.as_str-text.ensures.value)
+      at k.new.ensures.value in
+    (ok.1, record {}, grind_qf)
+
+-- ---- Individual entry payments
+--
+-- A ? on an Option gives in_ok-NAME or in_err-NAME.
+-- rattle/compiler/proving/derivation/README.md:84-99.
+-- coilson/proofs/Goals.antt:256-274,293-297.
+
+pub budget-element-returns-in_err-start :
+    needs.budget-element-returns-in_err-start-goal
+budget-element-returns-in_err-start k all =
+    let refused = rw k.in_err-start.is at k.charge-start.ensures.value in
+    refused (record {}, record {}, omega only all.2)
+
+pub budget-element-returns : needs.budget-element-returns-goal
+budget-element-returns k =
+    let x = k.args.x.now in
+    let d = k.args.d in
+    let paid = rw k.in_ok-start.is at k.charge-start.ensures.value in
+    paid-front (R.Fits d x) (R.AreUtf8 x)
+      1 (length (W.write x)) (1 + length (W.write x))
+      k.args.cap k.in_ok-start.field-0 k.measure.result
+      refl paid.2 k.measure.ensures.value
+
+pub budget-member-returns-in_err-start :
+    needs.budget-member-returns-in_err-start-goal
+budget-member-returns-in_err-start k all =
+    let refused = rw k.in_err-start.is at k.charge-start.ensures.value in
+    refused (record {}, record {}, omega only all.2)
+
+pub budget-member-returns-in_err-rest :
+    needs.budget-member-returns-in_err-rest-goal
+budget-member-returns-in_err-rest k all =
+    let paid = rw k.in_ok-start.is at k.charge-start.ensures.value in
+    let refused = rw k.in_err-rest.is at k.quoted-rest.ensures.value in
+    refused (record {}, all.1.0, omega only (paid.2, all.2))
+
+pub budget-member-returns : needs.budget-member-returns-goal
+budget-member-returns k =
+    let p = k.args.p.now in
+    let d = k.args.d in
+    let paid = rw k.in_ok-start.is at k.charge-start.ensures.value in
+    let name = rw k.in_ok-rest.is at k.quoted-rest.ensures.value in
+    let cost : 2 + length (W.string p.0) + k.in_ok-rest.field-0
+          ≡ k.args.cap =
+      omega only (paid.2, name.2) in
+    paid-key (R.Fits d p.1) (IsUtf8 p.0) (R.AreUtf8 p.1)
+      (length (W.string p.0)) (length (W.write p.1))
+      k.args.cap k.in_ok-rest.field-0 k.measure.result
+      name.1 cost k.measure.ensures.value
+
+-- ---- Array traversal
+--
+-- IntoIterator for &[T] preserves the slice model.
+-- rattle/library/third_party/rust/core/src/slice/iter.rt:49-58.
+-- rattle/compiler/base/proofs/Answers/SmallVec.antt:18-25.
+--
+-- The continuation invariant quantifies over the result. This is what
+-- permits the failure branch to discharge the original None direction.
+
+pub budget-items-loop-x-init :
+    needs.budget-items-loop-x-init-goal
+budget-items-loop-x-init k r finish =
+    let same : k.into_iter.result ≡ k.args.xs.now = grind_qf in
+    rw same at finish
+
+pub budget-items-loop-x-preserved :
+    needs.budget-items-loop-x-preserved-goal
+budget-items-loop-x-preserved k r finish =
+    let d = k.args.d in
+    let cap = k.loop-x.left in
+    let x = k.in-Some.field-0.now in
+    let tail = k.borrow-next.new in
+    let first : k.loop-x.x-iterator ≡ x ∷ tail =
+      grind only (k.next.ensures.value, k.in-Some.is) in
+    let paid = rw k.in_ok-spare.is at k.element-spare.ensures.value in
+    k.loop-x.invariant r (
+      subst (λ xs. B.Items d xs cap r) (sym first)
+        (item-step d x tail cap (some k.in_ok-spare.field-0) r
+          paid finish))
+
+pub budget-items-returns-in_err-spare :
+    needs.budget-items-returns-in_err-spare-goal
+budget-items-returns-in_err-spare k =
+    let d = k.args.d in
+    let cap = k.loop-x.left in
+    let x = k.in-Some.field-0.now in
+    let tail = k.borrow-next.new in
+    let first : k.loop-x.x-iterator ≡ x ∷ tail =
+      grind only (k.next.ensures.value, k.in-Some.is) in
+    let refused = rw k.in_err-spare.is at k.element-spare.ensures.value in
+    k.loop-x.invariant none (
+      subst (λ xs. B.Items d xs cap none) (sym first)
+        (item-step d x tail cap none none refused refl))
+
+pub budget-items-returns : needs.budget-items-returns-goal
+budget-items-returns k =
+    let cap = k.loop-x.left in
+    let done : k.loop-x.x-iterator ≡ [] =
+      grind only (k.next.ensures.value, k.in-None.is) in
+    k.loop-x.invariant (some cap) (
+      subst (λ xs. B.Items k.args.d xs cap (some cap)) (sym done)
+        (record {}, record {}, omega))
+
+-- ---- Object traversal
+--
+-- Names have already been decoded by the tree constructor.
+-- The member proof accounts for their escaped representation.
+-- coilson/src/tree.rt:8-17, coilson/specs/Write.antt:52-61.
+
+pub budget-members-loop-p-init :
+    needs.budget-members-loop-p-init-goal
+budget-members-loop-p-init k r finish =
+    let same : k.into_iter.result ≡ k.args.xs.now = grind_qf in
+    rw same at finish
+
+pub budget-members-loop-p-preserved :
+    needs.budget-members-loop-p-preserved-goal
+budget-members-loop-p-preserved k r finish =
+    let d = k.args.d in
+    let cap = k.loop-p.left in
+    let p = k.in-Some.field-0.now in
+    let tail = k.borrow-next.new in
+    let first : k.loop-p.p-iterator ≡ p ∷ tail =
+      grind only (k.next.ensures.value, k.in-Some.is) in
+    let paid = rw k.in_ok-spare.is at k.member-spare.ensures.value in
+    k.loop-p.invariant r (
+      subst (λ xs. B.Members d xs cap r) (sym first)
+        (member-step d p tail cap (some k.in_ok-spare.field-0) r
+          paid finish))
+
+pub budget-members-returns-in_err-spare :
+    needs.budget-members-returns-in_err-spare-goal
+budget-members-returns-in_err-spare k =
+    let d = k.args.d in
+    let cap = k.loop-p.left in
+    let p = k.in-Some.field-0.now in
+    let tail = k.borrow-next.new in
+    let first : k.loop-p.p-iterator ≡ p ∷ tail =
+      grind only (k.next.ensures.value, k.in-Some.is) in
+    let refused = rw k.in_err-spare.is at k.member-spare.ensures.value in
+    k.loop-p.invariant none (
+      subst (λ xs. B.Members d xs cap none) (sym first)
+        (member-step d p tail cap none none refused refl))
+
+pub budget-members-returns : needs.budget-members-returns-goal
+budget-members-returns k =
+    let cap = k.loop-p.left in
+    let done : k.loop-p.p-iterator ≡ [] =
+      grind only (k.next.ensures.value, k.in-None.is) in
+    k.loop-p.invariant (some cap) (
+      subst (λ xs. B.Members k.args.d xs cap (some cap)) (sym done)
+        (record {}, record {}, omega))
+
+-- ---- Opening containers
+--
+-- R.Fits at zero is empty for both container variants.
+-- At suc d it reduces to the element-wise condition at d.
+-- coilson/specs/Read.antt:254-274.
+
+pub budget-array-returns-then-d-eq0 :
+    needs.budget-array-returns-then-d-eq0-goal
+budget-array-returns-then-d-eq0 k =
+    rw k.if-d-eq0.is (λ all. all.0)
+
+pub budget-array-returns-in_err-start :
+    needs.budget-array-returns-in_err-start-goal
+budget-array-returns-in_err-start k all =
+    let xs = k.args.xs.now in
+    let refused = rw (k.in_err-start.is, k.len.ensures.value)
+      at k.frame-start.ensures.value in
+    refused (record {}, record {},
+      omega only (all.2, array-size xs))
+
+pub budget-array-returns : needs.budget-array-returns-goal
+budget-array-returns k =
+    let xs = k.args.xs.now in
+    let d = k.child.result in
+    let depth : k.args.d ≡ suc d =
+      omega only (k.if-d-eq0.is, k.child.is) in
+    let paid = rw (k.in_ok-start.is, k.len.ensures.value)
+      at k.frame-start.ensures.value in
+    subst (λ depth. B.Measured depth (B.arr xs)
+      k.args.cap k.items.result) (sym depth) (
+        paid-front (R.ItemsFit d (Items-back xs)) (R.ListIsUtf8 xs)
+          (B.fee (length xs)) (B.item-bytes xs)
+          (length (W.write (B.arr xs))) k.args.cap
+          k.in_ok-start.field-0 k.items.result
+          (array-size xs) paid.2 k.items.ensures.value)
+
+pub budget-object-returns-then-d-eq0 :
+    needs.budget-object-returns-then-d-eq0-goal
+budget-object-returns-then-d-eq0 k =
+    rw k.if-d-eq0.is (λ all. all.0)
+
+pub budget-object-returns-in_err-start :
+    needs.budget-object-returns-in_err-start-goal
+budget-object-returns-in_err-start k all =
+    let xs = k.args.xs.now in
+    let refused = rw (k.in_err-start.is, k.len.ensures.value)
+      at k.frame-start.ensures.value in
+    refused (record {}, record {},
+      omega only (all.2, object-size xs))
+
+pub budget-object-returns : needs.budget-object-returns-goal
+budget-object-returns k =
+    let xs = k.args.xs.now in
+    let d = k.child.result in
+    let depth : k.args.d ≡ suc d =
+      omega only (k.if-d-eq0.is, k.child.is) in
+    let paid = rw (k.in_ok-start.is, k.len.ensures.value)
+      at k.frame-start.ensures.value in
+    subst (λ depth. B.Measured depth (B.obj xs)
+      k.args.cap k.members.result) (sym depth) (
+        paid-front (R.MembersFit d (Members-back xs))
+          (R.MemberListIsUtf8 xs)
+          (B.fee (length xs)) (B.member-bytes xs)
+          (length (W.write (B.obj xs))) k.args.cap
+          k.in_ok-start.field-0 k.members.result
+          (object-size xs) paid.2 k.members.ensures.value)
+
+-- ---- Dispatch
+--
+-- Vec::as_slice preserves the complete list.
+-- rattle/library/alloc/src/vec.rt:189-195.
+--
+-- The enum arm equations identify the generated list-back models.
+-- coilson/proofs/Goals.antt:789-805.
+--
+-- Null and Boolean arms use Plain directly. Their literal lengths
+-- follow from coilson/specs/Write.antt:35-37.
+
+pub budget-measure-returns-in-Number :
+    needs.budget-measure-returns-in-Number-goal
+budget-measure-returns-in-Number k =
+    rw k.in-Number.is k.number.ensures.value
+
+pub budget-measure-returns-in-String :
+    needs.budget-measure-returns-in-String-goal
+budget-measure-returns-in-String k =
+    rw k.in-String.is k.quoted.ensures.value
+
+pub budget-measure-returns-in-Array :
+    needs.budget-measure-returns-in-Array-goal
+budget-measure-returns-in-Array k =
+    rw k.in-Array.is (
+      rw k.as_slice-values.ensures.value at k.array.ensures.value)
+
+pub budget-measure-returns-in-Object :
+    needs.budget-measure-returns-in-Object-goal
+budget-measure-returns-in-Object k =
+    rw k.in-Object.is (
+      rw k.as_slice-fields.ensures.value at k.object.ensures.value)

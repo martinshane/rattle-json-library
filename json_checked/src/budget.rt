@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Measure first. Only Coilson emits bytes.
+
+use coilson::{Json, Number};
+
+ghost { use Rattle.json_checked.specs.Budget as b };
+ghost { use Rattle.coilson.specs.Write as writing };
+
+#[total]
+fn charge(cost: usize, cap: usize) -> Option<usize>
+    ensures { b.Plain cost cap result }
+{
+    if cap < cost {
+        return None;
+    }
+    Some(cap - cost)
+}
+
+// coilson/specs/Write.antt:17-32 counts bytes, including UTF-8 continuations.
+#[total]
+fn width(byte: u8) -> usize
+    ensures { result ≡ length (writing.escaped byte) }
+{
+    if byte == 34 || byte == 92 {
+        return 2;
+    }
+    if byte >= 32 {
+        return 1;
+    }
+    if byte == 8 || byte == 9 || byte == 10 || byte == 12 || byte == 13 {
+        return 2;
+    }
+    6
+}
+
+#[total]
+fn quoted(text: &String, cap: usize) -> Option<usize>
+    ensures { b.Quoted text.now cap result }
+{
+    let bytes = text.as_bytes();
+    if cap < 2 {
+        return None;
+    }
+    let mut left = cap - 2;
+    for &byte in bytes {
+        let cost = width(byte);
+        let spare = charge(cost, left)?;
+        left = spare;
+    }
+    Some(left)
+}
+
+// Check the length before Number::new can copy the lexeme.
+// coilson/src/number.rt:13-18,29-33 and coilson/specs/Number.antt:60-66.
+#[total]
+fn number(n: &Number, cap: usize) -> Option<usize>
+    ensures { b.Numeric n.now.text cap result }
+{
+    let text = n.as_str();
+    let len = text.len();
+    if len > cap {
+        return None;
+    }
+    match Number::new(text) {
+        None => return None,
+        Some(_) => return Some(cap - len),
+    }
+}
+
+// A nonempty container prepays one delimiter in the first comma slot.
+// coilson/specs/Write.antt:40-61.
+#[total]
+fn frame(n: usize, cap: usize) -> Option<usize>
+    ensures { b.Plain (b.fee n) cap result }
+{
+    if n == 0 {
+        return charge(2, cap);
+    }
+    charge(1, cap)
+}
+
+#[total]
+fn element(x: &Json, d: u32, cap: usize) -> Option<usize>
+    ensures { b.Element d x.now cap result }
+{
+    let start = charge(1, cap)?;
+    measure(x, d, start)
+}
+
+#[total]
+fn member(p: &(String, Json), d: u32, cap: usize) -> Option<usize>
+    ensures { b.Member d p.now cap result }
+{
+    let start = charge(2, cap)?;
+    let rest = quoted(&p.0, start)?;
+    measure(&p.1, d, rest)
+}
+
+#[total]
+fn items(xs: &[Json], d: u32, cap: usize) -> Option<usize>
+    ensures { b.Items d xs.now cap result }
+{
+    let mut left = cap;
+    for x in xs {
+        let spare = element(x, d, left)?;
+        left = spare;
+    }
+    Some(left)
+}
+
+#[total]
+fn members(xs: &[(String, Json)], d: u32, cap: usize) -> Option<usize>
+    ensures { b.Members d xs.now cap result }
+{
+    let mut left = cap;
+    for p in xs {
+        let spare = member(p, d, left)?;
+        left = spare;
+    }
+    Some(left)
+}
+
+#[total]
+fn array(xs: &[Json], d: u32, cap: usize) -> Option<usize>
+    ensures { b.Measured d (b.arr xs.now) cap result }
+{
+    if d == 0 {
+        return None;
+    }
+    let start = frame(xs.len(), cap)?;
+    let child = d - 1;
+    items(xs, child, start)
+}
+
+#[total]
+fn object(xs: &[(String, Json)], d: u32, cap: usize) -> Option<usize>
+    ensures { b.Measured d (b.obj xs.now) cap result }
+{
+    if d == 0 {
+        return None;
+    }
+    let start = frame(xs.len(), cap)?;
+    let child = d - 1;
+    members(xs, child, start)
+}
+
+#[total]
+fn measure(json: &Json, d: u32, cap: usize) -> Option<usize>
+    ensures { b.Measured d json.now cap result }
+{
+    match json {
+        Json::Null => return charge(4, cap),
+        Json::Bool(true) => return charge(4, cap),
+        Json::Bool(false) => return charge(5, cap),
+        Json::Number(n) => return number(n, cap),
+        Json::String(s) => return quoted(s, cap),
+        Json::Array(xs) => {
+            let values = xs.as_slice();
+            return array(values, d, cap);
+        }
+        Json::Object(ps) => {
+            let fields = ps.as_slice();
+            return object(fields, d, cap);
+        }
+    }
+}
+
+#[total]
+fn preflight(json: &Json, cap: usize) -> Option<usize>
+    ensures { b.Measured 128 json.now cap result }
+{
+    measure(json, 128, cap)
+}
+
+/// Write exactly Coilson's compact bytes iff the tree fits and the
+/// encoded length is at most max_bytes. This bounds wire length only.
+#[total]
+pub fn write_at_most(json: &Json, max_bytes: usize) -> Option<Vec<u8>>
+    ensures { b.Written json.now max_bytes result }
+{
+    match preflight(json, max_bytes) {
+        None => return None,
+        Some(_) => return Some(coilson::write(json)),
+    }
+}

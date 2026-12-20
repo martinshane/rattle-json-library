@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod RoundTrip {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.json_checked.crate.needs {𝓁} as needs
+
+-- coilson/src/write.rt:9-11 supplies both equalities. The preflight
+-- supplies the antecedent of back and the independent UTF-8 evidence.
+pub budget-write_at_most-returns-in-Some :
+    needs.budget-write_at_most-returns-in-Some-goal
+budget-write_at_most-returns-in-Some k =
+    let ok = rw k.in-Some.is at k.preflight.ensures.value in
+    ((ok.0, ok.1, omega only ok.2),
+     k.write.ensures.value, k.write.ensures.back ok.0)
+
+-- A refusal must exclude Allowed at the full cap supplied by the caller.
+pub budget-write_at_most-returns-in-None :
+    needs.budget-write_at_most-returns-in-None-goal
+budget-write_at_most-returns-in-None k allowed =
+    let no = rw k.in-None.is at k.preflight.ensures.value in
+    no (allowed.0, allowed.1, grind only allowed.2)

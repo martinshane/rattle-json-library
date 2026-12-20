@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Pure transition laws. No generated goal names are needed here.
+
+from Rattle.coilson.types use tree-Json as Json
+from Rattle.json_checked.types use Lookup, Missing, Found, Duplicate
+from Rattle.json_checked.specs use finish, keep, update
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- Processing one member now is equivalent to retaining its matching
+-- value at the head of the remaining mathematical hits.
+
+pub advance : (hit : Bool) (value : Json)
+    (state : Lookup Json) (xs : List Json)
+    → finish (update hit value state) xs
+      ≡ finish state (keep hit value xs)
+advance false _ _ _ = refl
+advance true _ Missing [] = refl
+advance true _ Missing (_ ∷ _) = refl
+advance true _ (Found _) _ = refl
+advance true _ Duplicate _ = refl
+
+-- All matches have been processed.
+
+pub finish-empty : (state : Lookup Json) → finish state [] ≡ state
+finish-empty Missing = refl
+finish-empty (Found _) = refl
+finish-empty Duplicate = refl

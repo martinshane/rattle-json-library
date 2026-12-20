@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Executable witnesses supplement the universally quantified contracts.
+//! They also exercise the actual linked Coilson reader and writer.
+
+use crate::{Lookup, as_i64, as_u64, read_at_most, unique, write_at_most};
+use coilson::{Json, Number, read, write};
+
+fn check_lookup(raw: &[u8], name: &str, expected: Lookup<&[u8]>) {
+    let tree = read_at_most(raw, raw.len()).unwrap();
+    let Json::Object(members) = &tree else {
+        panic!();
+    };
+
+    match (unique(members.as_slice(), name), expected) {
+        (Lookup::Missing, Lookup::Missing) => {}
+        (Lookup::Duplicate, Lookup::Duplicate) => {}
+        (Lookup::Found(value), Lookup::Found(bytes)) => {
+            assert!(write(value).as_slice() == bytes);
+        }
+        _ => panic!(),
+    }
+
+    // Direct equality of the two Coilson trees, independently of the
+    // Python oracle's comparison of the serialized representations.
+    let written = write(&tree);
+    let again = read(written.as_slice()).unwrap();
+    assert!(tree == again);
+    assert!(write(&again).as_slice() == written.as_slice());
+}
+
+fn found(raw: &[u8], name: &str, value: &[u8]) {
+    check_lookup(raw, name, Lookup::Found(value));
+}
+
+fn missing(raw: &[u8], name: &str) {
+    check_lookup(raw, name, Lookup::Missing);
+}
+
+fn duplicate(raw: &[u8], name: &str) {
+    check_lookup(raw, name, Lookup::Duplicate);
+}
+
+#[test]
+fn input_boundaries() {
+    assert!(read_at_most(b"", 0).is_none());
+    assert!(read_at_most(b"0", 0).is_none());
+    assert!(read_at_most(b"0", 1).is_some());
+    assert!(read_at_most(b"0", 2).is_some());
+
+    assert!(read_at_most(b"null", 3).is_none());
+    assert!(read_at_most(b"null", 4).is_some());
+    assert!(read_at_most(b"null", 5).is_some());
+
+    // An oversized but otherwise valid document must be rejected whole.
+    assert!(read_at_most(b"null ", 4).is_none());
+    assert!(read_at_most(b"null ", 5).is_some());
+    assert!(read_at_most(b" 0 ", 2).is_none());
+    assert!(read_at_most(b" 0 ", 3).is_some());
+
+    // Count UTF-8 bytes, not Unicode characters.
+    assert!(read_at_most(b"\"\xc3\xa9\"", 3).is_none());
+    assert!(read_at_most(b"\"\xc3\xa9\"", 4).is_some());
+
+    // Count the original escape spelling, not its decoded length.
+    assert!(read_at_most(b"\"\\u0061\"", 7).is_none());
+    assert!(read_at_most(b"\"\\u0061\"", 8).is_some());
+
+    assert!(read_at_most(b"0 garbage", 1).is_none());
+    assert!(read_at_most(b"0 garbage", 100).is_none());
+    assert!(read_at_most(b"01", 2).is_none());
+    assert!(read_at_most(b"1e400", 5).is_some());
+    assert!(read_at_most(b"1e400", 4).is_none());
+}
+
+#[test]
+fn consumer_size_boundary() {
+    let mut raw = Vec::new();
+    raw.push(b'0');
+
+    for _ in 0..65534usize {
+        raw.push(b' ');
+    }
+    assert!(raw.len() == 65535);
+    assert!(read_at_most(raw.as_slice(), 65536).is_some());
+
+    raw.push(b' ');
+    assert!(raw.len() == 65536);
+    assert!(read_at_most(raw.as_slice(), 65536).is_some());
+
+    raw.push(b' ');
+    assert!(raw.len() == 65537);
+    assert!(read_at_most(raw.as_slice(), 65536).is_none());
+    assert!(read_at_most(raw.as_slice(), 65537).is_some());
+}
+
+#[test]
+fn invalid_within_cap() {
+    assert!(read_at_most(b"\"\xff\"", 100).is_none());
+    assert!(read_at_most(b"\"\xc0\xaf\"", 100).is_none());
+    assert!(read_at_most(b"\"\xed\xa0\x80\"", 100).is_none());
+    assert!(read_at_most(b"\"\xe2\x82\"", 100).is_none());
+    assert!(read_at_most(b"{\"\x80\":0}", 100).is_none());
+    assert!(read_at_most(b"{\"\\ud800\":1}", 100).is_none());
+    assert!(read_at_most(b"\"\\udc00\"", 100).is_none());
+    assert!(read_at_most(b"{\"a\":1}{}", 100).is_none());
+    assert!(read_at_most(b"{\"a\":1,\"b\":[0,]}", 100).is_none());
+}
+
+fn nested(depth: usize) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for _ in 0..depth {
+        raw.push(b'[');
+    }
+    raw.push(b'0');
+    for _ in 0..depth {
+        raw.push(b']');
+    }
+    raw
+}
+
+#[test]
+fn depth_boundaries() {
+    let below = nested(127);
+    let at = nested(128);
+    let above = nested(129);
+
+    assert!(read_at_most(below.as_slice(), below.len()).is_some());
+    assert!(read_at_most(at.as_slice(), at.len()).is_some());
+    assert!(read_at_most(above.as_slice(), above.len()).is_none());
+    assert!(read_at_most(at.as_slice(), 256).is_none());
+    assert!(read_at_most(at.as_slice(), 257).is_some());
+
+    let tree = read_at_most(at.as_slice(), 257).unwrap();
+    let encoded = write(&tree);
+    assert!(encoded.as_slice() == at.as_slice());
+    assert!(read(encoded.as_slice()).unwrap() == tree);
+}
+
+#[test]
+fn lookup_values_and_missing() {
+    missing(b"{}", "a");
+    missing(b"{\"b\":0}", "a");
+    missing(b"{\"A\":0}", "a");
+    missing(b"{\"aa\":0}", "a");
+    missing(b"{\"a\":{\"b\":1}}", "b");
+    missing(b"{\"nested\":[{\"a\":true}]}", "a");
+
+    found(b"{\"a\":null}", "a", b"null");
+    found(b"{\"a\":false}", "a", b"false");
+    found(b"{\"a\":true}", "a", b"true");
+    found(b"{\"a\":-0}", "a", b"-0");
+    found(b"{\"a\":1.00E+02}", "a", b"1.00E+02");
+    found(b"{\"a\":\"1\"}", "a", b"\"1\"");
+    found(b"{\"a\":[]}", "a", b"[]");
+    found(b"{\"a\":{}}", "a", b"{}");
+
+    found(
+        b"{\"a\":{\"z\":[true,null],\"z\":2}}",
+        "a",
+        b"{\"z\":[true,null],\"z\":2}",
+    );
+
+    found(b"{\"a\":1,\"b\":2}", "a", b"1");
+    found(b"{\"b\":2,\"a\":1}", "a", b"1");
+    found(b"{\"a\":1,\"b\":2}", "b", b"2");
+}
+
+#[test]
+fn lookup_multiplicity() {
+    duplicate(b"{\"a\":1,\"a\":2}", "a");
+    duplicate(b"{\"a\":1,\"a\":1}", "a");
+    duplicate(b"{\"a\":null,\"a\":null}", "a");
+    duplicate(b"{\"a\":1,\"\\u0061\":2}", "a");
+    duplicate(b"{\"\\u0061\":2,\"a\":1}", "a");
+    duplicate(b"{\"a\":1,\"x\":0,\"a\":false}", "a");
+    duplicate(b"{\"a\":1,\"a\":2,\"a\":3}", "a");
+    duplicate(b"{\"a\":1,\"a\":2,\"x\":0,\"a\":3}", "a");
+    duplicate(b"{\"a\":{},\"\\u0061\":[]}", "a");
+
+    // Unrelated duplicates and nested occurrences are permitted.
+    found(b"{\"x\":1,\"x\":2,\"a\":3}", "a", b"3");
+    found(b"{\"a\":3,\"x\":1,\"x\":2}", "a", b"3");
+    found(b"{\"a\":3,\"x\":{\"a\":4}}", "a", b"3");
+    found(b"{\"x\":[{\"a\":4}],\"a\":3}", "a", b"3");
+    missing(b"{\"x\":1,\"x\":2}", "a");
+}
+
+#[test]
+fn decoded_names() {
+    found(b"{\"\":1}", "", b"1");
+    found(b"{\"\\u0061\":1}", "a", b"1");
+    found(b"{\"a\\nb\":1}", "a\nb", b"1");
+    found(b"{\"\\u0000\":1}", "\0", b"1");
+    found(b"{\"\\/\":2}", "/", b"2");
+    found(b"{\"\\u00e9\":3}", "é", b"3");
+    found(b"{\"\\uD834\\uDD1E\":4}", "𝄞", b"4");
+
+    duplicate(b"{\"/\":1,\"\\/\":2}", "/");
+    duplicate(b"{\"\\u0000\":1,\"\\u0000\":2}", "\0");
+    duplicate(b"{\"\xc3\xa9\":1,\"\\u00e9\":2}", "é");
+    duplicate(
+        b"{\"\xf0\x9d\x84\x9e\":1,\"\\ud834\\udd1e\":2}",
+        "𝄞",
+    );
+
+    // No Unicode normalization.
+    missing(b"{\"e\\u0301\":1}", "é");
+    found(b"{\"e\\u0301\":1,\"\\u00e9\":2}", "é", b"2");
+    found(b"{\"e\\u0301\":1,\"\\u00e9\":2}", "e\u{301}", b"1");
+
+    // A literal backslash followed by u0061 is not an escape.
+    missing(b"{\"\\\\u0061\":1}", "a");
+    found(b"{\"\\\\u0061\":1}", "\\u0061", b"1");
+}
+
+#[test]
+fn long_member_scan() {
+    let mut raw = Vec::new();
+    raw.push(b'{');
+    for _ in 0..1024usize {
+        raw.extend_from_slice(b"\"other\":0,");
+    }
+    raw.extend_from_slice(b"\"a\":1}");
+    found(raw.as_slice(), "a", b"1");
+
+    let mut repeated = Vec::new();
+    repeated.extend_from_slice(b"{\"a\":1,");
+    for _ in 0..1024usize {
+        repeated.extend_from_slice(b"\"other\":0,");
+    }
+    repeated.extend_from_slice(b"\"\\u0061\":2}");
+    duplicate(repeated.as_slice(), "a");
+}
+
+fn integer(text: &str, unsigned: Option<u64>, signed: Option<i64>) {
+    let number = Number::new(text).unwrap();
+    assert!(as_u64(&number) == unsigned);
+    assert!(as_i64(&number) == signed);
+    assert!(number.as_str() == text);
+}
+
+#[test]
+fn exact_integer_conversions() {
+    integer("0", Some(0), Some(0));
+    integer("-0", None, Some(0));
+    integer("1", Some(1), Some(1));
+    integer("-1", None, Some(-1));
+
+    integer("9223372036854775806", Some(9223372036854775806), Some(9223372036854775806));
+    integer("9223372036854775807", Some(9223372036854775807), Some(i64::MAX));
+    integer("9223372036854775808", Some(9223372036854775808), None);
+
+    integer("-9223372036854775807", None, Some(-9223372036854775807));
+    integer("-9223372036854775808", None, Some(i64::MIN));
+    integer("-9223372036854775809", None, None);
+
+    integer("18446744073709551614", Some(18446744073709551614), None);
+    integer("18446744073709551615", Some(u64::MAX), None);
+    integer("18446744073709551616", None, None);
+
+    integer("1.0", None, None);
+    integer("1e0", None, None);
+    integer("1E+00", None, None);
+    integer("-1.00", None, None);
+    integer("1e400", None, None);
+    integer("123456789012345678901234567890", None, None);
+
+    assert!(Number::new("+1").is_none());
+    assert!(Number::new("01").is_none());
+    assert!(Number::new("-01").is_none());
+    assert!(Number::new("1e").is_none());
+    assert!(Number::new("NaN").is_none());
+}
+
+fn exact_output(tree: &Json, expected: &[u8]) {
+    let cap = expected.len();
+    assert!(cap > 0);
+    assert!(write_at_most(tree, cap - 1).is_none());
+    let out = write_at_most(tree, cap).unwrap();
+    assert!(out.as_slice() == expected);
+    assert!(out.as_slice() == write(tree).as_slice());
+    let again = read_at_most(out.as_slice(), cap).unwrap();
+    assert!(&again == tree);
+    let roomy = write_at_most(tree, usize::MAX).unwrap();
+    assert!(roomy.as_slice() == expected);
+}
+
+fn wire(raw: &[u8], expected: &[u8]) {
+    let tree = read_at_most(raw, raw.len()).unwrap();
+    exact_output(&tree, expected);
+}
+
+#[test]
+fn escaped_output() {
+    wire(b"\"\"", b"\"\"");
+    wire(b"\"\\u0022\"", b"\"\\\"\"");
+    wire(b"\"\\u005C\"", b"\"\\\\\"");
+    wire(b"\"\\u0008\"", b"\"\\b\"");
+    wire(b"\"\\u0009\"", b"\"\\t\"");
+    wire(b"\"\\u000a\"", b"\"\\n\"");
+    wire(b"\"\\u000c\"", b"\"\\f\"");
+    wire(b"\"\\u000d\"", b"\"\\r\"");
+    wire(b"\"\\u0000\"", b"\"\\u0000\"");
+    wire(b"\"\\u000B\"", b"\"\\u000b\"");
+    wire(b"\"\\u001F\"", b"\"\\u001f\"");
+    wire(b"\"\\/\\u00e9\"", b"\"/\xc3\xa9\"");
+}
+
+#[test]
+fn container_output() {
+    wire(b" [ ] ", b"[]");
+    wire(b" { } ", b"{}");
+    wire(b"{\"\\u0000\":0}", b"{\"\\u0000\":0}");
+    wire(b"{\"\\u0022\":1,\"\\u000A\":2}", b"{\"\\\"\":1,\"\\n\":2}");
+    wire(b"{\"a\":0, \"\\u0061\":-0}", b"{\"a\":0,\"a\":-0}");
+    wire(
+        b"[null, true, false, {}, [], 1.0, 1E+00, 1e400]",
+        b"[null,true,false,{},[],1.0,1E+00,1e400]",
+    );
+    assert!(write_at_most(&Json::Null, 0).is_none());
+}
+
+fn built(depth: usize) -> Json {
+    let mut tree = Json::Null;
+    for _ in 0..depth {
+        let mut one = Vec::new();
+        one.push(tree);
+        tree = Json::Array(one);
+    }
+    tree
+}
+
+#[test]
+fn output_depth() {
+    let at = built(128);
+    let expected = write(&at);
+    assert!(expected.len() == 260);
+    exact_output(&at, expected.as_slice());
+    let above = built(129);
+    assert!(write_at_most(&above, 261).is_none());
+    assert!(write_at_most(&above, 262).is_none());
+    assert!(write_at_most(&above, usize::MAX).is_none());
+}
+
+fn wrapped(depth: usize) -> Json {
+    let mut fields = Vec::new();
+    fields.push((String::new(), built(depth)));
+    Json::Object(fields)
+}
+
+#[test]
+fn mixed_output_depth() {
+    let at = wrapped(127);
+    let expected = write(&at);
+    assert!(expected.len() == 263);
+    exact_output(&at, expected.as_slice());
+    let above = wrapped(128);
+    assert!(write_at_most(&above, 264).is_none());
+    assert!(write_at_most(&above, 265).is_none());
+    assert!(write_at_most(&above, usize::MAX).is_none());
+}

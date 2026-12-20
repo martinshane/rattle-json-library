@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+module(name = "json_downstream_probe")
+
+bazel_dep(name = "rattle")
+bazel_dep(name = "rattle_json")
+
+# Root module at /opt/probe.
+# Pinned JSON checkout at /opt/site.
+# Pinned toolchain checkout at /opt/rattle.
+#
+# rattle/tests/outside/MODULE.bazel:4-10.
+# Both overrides belong to this root module.
+
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
+
+local_path_override(
+    module_name = "rattle_json",
+    path = "../site",
+)

@@ -1,0 +1,219 @@
+-- Copyright 2026 Anthropic PBC
+-- Modifications Copyright 2026 Shane Martin
+-- SPDX-License-Identifier: Apache-2.0
+-- Main IO proof adapted from
+-- rattle/examples/zlib/decompress/proofs/Lib.antt:14-21 and
+-- rattle/examples/ray_tracer/claim/proofs/Calls.antt:51-70.
+-- Added the bounded acquisition, JSON selection and overflow cases.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+mod Guarantee
+pub mod Input
+
+use Rattle.result_cli.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.cli.specs.Filter use Exits, OnCourse
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.json_checked.specs use Bytes, observe
+from Rattle.result_cli.specs use Ends, Success, wanted
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.System.Io use Exchange, bytes_in
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use length
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+
+-- ---- Serialization
+--
+-- Preserve both cases of Written when converting the writer's
+-- result to a reply.
+-- json_checked/src/budget.rt:178-186.
+-- json_checked/specs/Budget.antt:36-47.
+
+pub render-returns-in-None : needs.render-returns-in-None-goal
+render-returns-in-None k =
+    (refl, rw k.in-None.is at k.write_at_most.ensures.value)
+
+pub render-returns-in-Some : needs.render-returns-in-Some-goal
+render-returns-in-Some k =
+    rw k.in-Some.is at k.write_at_most.ensures.value
+
+-- ---- Lookup
+--
+-- observe projects the original borrow to the value in the tree.
+-- json_checked/specs/Lib.antt:48-54.
+
+pub decide-returns-in-Found : needs.decide-returns-in-Found-goal
+decide-returns-in-Found k =
+    rw k.in-Found.is k.render.ensures.value
+
+-- Use find's postcondition to show that its observed result equals
+-- the classification specified by wanted. Substitute that equality
+-- into the contract for decide.
+--
+-- json_checked/src/lib.rt:86-96.
+-- rattle/compiler/proving/derivation/README.md:84-99.
+
+pub project-returns : needs.project-returns-goal
+project-returns k =
+    let correct :
+        observe k.find-chosen.result ≡ wanted k.args.fields.now =
+      grind_qf only k.find-chosen.ensures.value in
+    rw correct at k.decide.ensures.value
+
+-- Vec::as_slice preserves the list.
+-- rattle/library/alloc/src/vec.rt:189-195.
+-- The Object arm provides its generated Members-back equation.
+-- coilson/proofs/Goals.antt:798-805.
+
+pub route-returns-in-Object : needs.route-returns-in-Object-goal
+route-returns-in-Object k =
+    rw k.in-Object.is (
+      k.in-Object.field-0,
+      refl,
+      rw k.as_slice-fields.ensures.value at k.project.ensures.value)
+
+pub dispatch-returns-in-Some : needs.dispatch-returns-in-Some-goal
+dispatch-returns-in-Some k =
+    rw k.in-Some.is k.route.ensures.value
+
+-- Retain the actual parse result and both of its contracts.
+-- json_checked/src/lib.rt:27-38.
+
+pub select-returns : needs.select-returns-goal
+select-returns k = record {
+  root = k.read_at_most-root.result;
+  over = k.read_at_most-root.ensures.over;
+  within = k.read_at_most-root.ensures.within;
+  decision = k.dispatch.ensures.value;
+}
+
+-- ---- Output composition
+--
+-- cli::write_output proves that a successful output equals the
+-- specified complete vector, and that every intermediate output is
+-- an appropriate prefix.
+-- rattle/examples/zlib/cli/src/lib.rt:51-65.
+-- rattle/examples/zlib/cli/specs/Filter.antt:38-52.
+
+print-step :
+    {input output : Bytes}
+    → Success input output
+    → (calls : List Exchange)
+    → OnCourse
+        (λ read wrote. (read ≡ input) × (wrote ≡ output))
+        calls
+    → OnCourse Success calls
+print-step ok calls (only, inl empty) = (only, inl empty)
+print-step ok calls (only, inr (ended, rest, good, is)) =
+    (only, inr (ended, rest, good, rw (is.0, is.1) ok))
+
+printed :
+    {input output : Bytes} {status : ℕ} {calls : List Exchange}
+    → Success input output
+    → Exits
+        (λ read wrote.
+          (status ≡ 0) × (read ≡ input) × (wrote ≡ output))
+        calls status
+    → Ends status calls
+printed ok done =
+    inr (
+      λ well.
+        let (ended, is) = done.0 well in
+        (ended, rw (is.1, is.2) (ok.0, inl (is.0, ok.1))),
+      done.1)
+
+-- ---- Main
+--
+-- only_own identifies the complete program log with its own calls.
+-- rattle/logic/statements/src/Proofs/OwnCalls.antt:37-40.
+-- rattle/examples/ray_tracer/claim/proofs/Calls.antt:51-59.
+--
+-- The ordinary default tactic handles the initial empty IO log,
+-- the acquire call's OnCourse implication, the scalar rejection
+-- arms and elementary arithmetic.
+
+pub main-returns-else-acquire :
+    needs.main-returns-else-acquire-goal
+main-returns-else-acquire k _ ends =
+    let bad = rw k.in-None.is at k.acquire-raw.ensures.io in
+    record {
+      plain = tt;
+      io = rw (only_own ends)
+        (inr (λ well. absurd (bad well), λ _. refl));
+    }
+
+-- A successful read above CAP contains exactly one probe byte.
+-- This proof deliberately supplies no ReadAll evidence.
+
+pub main-returns-then-len-gt65536 :
+    needs.main-returns-then-len-gt65536-goal
+main-returns-then-len-gt65536 k _ ends =
+    let got = rw k.in-Some.is at k.acquire-raw.ensures.io in
+    let full : length k.in-Some.field-0 ≡ 65537 =
+      omega only (got.1, k.if-len-gt65536.is, k.len.ensures.value) in
+    record {
+      plain = tt;
+      io = rw (only_own ends)
+        (inl (refl, got.0.well, rw got.0.read full, got.0.wrote));
+    }
+
+-- A semantic rejection preserves the empty output and the exact
+-- classification of the input. A previous IO failure is impossible
+-- here because Moved supplies NoneFailed.
+
+pub main-returns-in-Err : needs.main-returns-in-Err-goal
+main-returns-in-Err k _ ends =
+    let got = rw k.in-Some.is at k.acquire-raw.ensures.io in
+    let small : length k.in-Some.field-0 ≤ 65536 = grind_qf in
+    let picked = rw (k.in-Err.is, k.as_slice-source.ensures.value)
+      at k.select.ensures.value in
+    record {
+      plain = tt;
+      io = rw (only_own ends) (inr (
+        λ _. (got.2 small,
+          rw got.0.read (small, inr (got.0.wrote, picked))),
+        λ bad. absurd (bad got.0.well)));
+    }
+
+pub main-write_output-requires :
+    needs.main-write_output-requires-goal
+main-write_output-requires k =
+    let got = rw k.in-Some.is at k.acquire-raw.ensures.io in
+    let small : length k.in-Some.field-0 ≤ 65536 = grind_qf in
+    record {
+      plain = tt;
+      io = (rw got.0.read got.0, got.2 small);
+    }
+
+pub main-write_output-always :
+    needs.main-write_output-always-goal
+main-write_output-always k =
+    let got = rw k.in-Some.is at k.acquire-raw.ensures.io in
+    let picked = rw (k.in-Ok.is, k.as_slice-source.ensures.value)
+      at k.select.ensures.value in
+    let ok :
+        Success (bytes_in 0 k.acquire-raw.io)
+          k.as_slice-out.result.now =
+      rw (got.0.read, k.as_slice-out.ensures.value)
+        (grind_qf, picked) in
+    own_steps (print-step ok)
+
+pub main-returns-in-Ok : needs.main-returns-in-Ok-goal
+main-returns-in-Ok k _ ends =
+    let got = rw k.in-Some.is at k.acquire-raw.ensures.io in
+    let picked = rw (k.in-Ok.is, k.as_slice-source.ensures.value)
+      at k.select.ensures.value in
+    let ok :
+        Success (bytes_in 0 k.acquire-raw.io)
+          k.as_slice-out.result.now =
+      rw (got.0.read, k.as_slice-out.ensures.value)
+        (grind_qf, picked) in
+    record {
+      plain = tt;
+      io = rw (only_own ends)
+        (printed {calls = k.write_output.io} ok k.write_output.ensures.io);
+    }

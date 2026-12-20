@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A separate Bazel module using both public JSON crates.
+
+#![targets("x86_64-linux")]
+
+use coilson::Json;
+use json_checked::{read_at_most, write_at_most};
+
+ghost { use Rattle.json_checked.specs.Budget as b };
+
+// Use the same four-byte budget for writing and rereading.
+// The bound is a premise of the postcondition. This function has no
+// precondition and accepts every hand-built Json.
+
+#[total]
+fn replay(j: &Json) -> Option<Json>
+    ensures { b.Allowed j.now 4 → result ≡ Some j.now }
+{
+    let Some(bytes) = write_at_most(j, 4) else {
+        return None;
+    };
+    let wire = bytes.as_slice();
+    read_at_most(wire, 4)
+}
+
+#[total]
+fn main() -> u8 {
+    let expected: &[u8] = b"null";
+    let Some(tree) = read_at_most(expected, 4) else {
+        return 1;
+    };
+    let Some(again) = replay(&tree) else {
+        return 2;
+    };
+    if tree == again { 0 } else { 3 }
+}

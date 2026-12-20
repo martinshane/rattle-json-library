@@ -1,0 +1,42 @@
+-- Copyright 2026 Anthropic PBC
+-- Modifications Copyright 2026 Shane Martin
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from rattle/examples/zlib/decompress/proofs/Guarantee.antt:4-39.
+-- Changed the stream predicate and final status contract to the
+-- checked JSON projection, including early oversized-input refusal.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Guarantee {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cli.specs.Filter use OnCourse
+from Rattle.result_cli.contracts {𝓁} use main-guarantee
+from Rattle.result_cli.specs use Ends, Success
+from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
+from RattleDenotation.Platform use Exchange
+from RattleGenerated.Logic.Special {𝓁} use Both
+from std.Bool use false, true
+from std.List use List
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+-- Check the generated main guarantee itself.
+--
+-- rattle/library/std/specs/Lemmas/Claims.antt:36-57 explains
+-- the conversion from session claims to whole-program calls.
+--
+-- The program promises never to panic. Blocking IO prevents a
+-- totality promise.
+
+abbrev Always : List Exchange → Type 0
+Always = OnCourse Success
+
+its_claim : main-guarantee ≡ λ _. record {
+  always = AlwaysOfCalls Always;
+  ensures = EndsOfCalls Always λ status calls.
+    Both (Unit {0}) (Ends status calls);
+  may_panic = false;
+  total = none;
+  detaches = true;
+  limit = none;
+}
+its_claim = refl

@@ -1,0 +1,182 @@
+-- Copyright 2026 Anthropic PBC
+-- Modifications Copyright 2026 Shane Martin
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from rattle/examples/zlib/cli/proofs/Events.antt:23-26,36-64
+-- and rattle/examples/zlib/cli/proofs/Lib.antt:25-75.
+-- Changed to a fixed buffer, a bounded prefix and early overflow.
+--
+-- The upstream Events proof module is private. The public Moved,
+-- Reads and IO lemmas below are imported directly.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Input {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.result_cli.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.cli.specs use Moved
+from Rattle.cli.specs.Filter use NoneFailed, OnlyTransfers, ReadAll
+from Rattle.std.specs.Lemmas.Io use
+    count_is, is_a_read, read_adds_input, read_adds_no_output
+from Rattle.std.specs.System.Io use Exchange, Reads, StartsWith, decode
+from Rattle.std.types use io-Errno
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use length, lengths, take, take_of_length-le
+from native.Nat use suc-add, zero-add
+from std.Bool use Bool, ◌&&◌
+from std.List use List, [], append-nil, foldl-append, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- IO event laws
+
+more-taken : (front back : List ℕ) (count : ℕ)
+    → take (length front + count) (front ++ back)
+      ≡ front ++ take count back
+more-taken [] _ _ = simp zero-add
+more-taken (x ∷ front) back count =
+    simp (suc-add, more-taken front back count)
+
+more-calls : (test : Exchange → Bool) (calls : List Exchange)
+    (call : Exchange)
+    → all test (calls ++ [ call ]) ≡ (all test calls && test call)
+more-calls _ [] _ = grind_qf
+more-calls test (_ ∷ calls) call =
+    grind_qf (more-calls test calls call)
+
+failed : {before after : List Exchange} (call : Exchange)
+    → before ++ [ call ] ≡ after
+    → (code : ℕ) × (call.result ≡ negsuc code)
+    → ¬ (NoneFailed after)
+failed _ next is well =
+    grind_qf (rw (← next, more-calls, is.1) at well)
+
+-- rattle/library/std/specs/Lemmas/Io.antt:78-79,142-151.
+-- A read adds only the bytes actually transferred and no output.
+
+mod _ {before after : List Exchange} {input output : List ℕ}
+    (was : Moved before input output) where
+  mod _ {size : ℕ} (it : Reads 0 size before after) where
+    any-read : OnlyTransfers after
+    any-read =
+        rw (← it.is_next, more-calls, was.only, is_a_read it) refl
+
+    read-more : (count : ℕ) (spare : List ℕ)
+        → it.call.result ≡ pos count
+        → StartsWith spare it.call
+        → Moved after (input ++ take count spare) output
+    read-more count _ is starts = record {
+      only = any-read;
+      well = rw (← it.is_next, more-calls, was.well, is) refl;
+      read = cc (read_adds_input it, count_is it.call count is, was.read);
+      wrote = cc (read_adds_no_output it 1, append-nil output, was.wrote);
+    }
+
+    found-end : it.call.result ≡ pos 0 → ReadAll after
+    found-end is =
+        rw (← it.is_next, foldl-append, is_a_read it, is) refl
+
+-- ---- Decode Linux's result
+--
+-- rattle/examples/zlib/cli/proofs/Lib.antt:25-35.
+
+abbrev as-result : ℤ → Result ℕ io-Errno
+as-result = decode Ok λ code. Err (record { field-0 = code })
+
+was-count : (answer : ℤ) (count : ℕ)
+    → as-result answer ≡ Ok count
+    → answer ≡ pos count
+was-count (pos _) _ is = cc
+was-count (negsuc _) _ is = absurd cc
+
+was-error : (answer : ℤ) (it : io-Errno)
+    → as-result answer ≡ Err it
+    → (code : ℕ) × (answer ≡ negsuc code)
+was-error (pos _) _ is = absurd cc
+was-error (negsuc code) _ _ = (code, refl)
+
+-- ---- Generated acquisition goals
+--
+-- own_steps lifts the per-call implication to Own.
+-- rattle/logic/statements/src/Proofs/OwnCalls.antt:14-18.
+
+pub acquire-read-count-always : needs.acquire-read-count-always-goal
+acquire-read-count-always k =
+    let was = k.fill.invariant.0 in
+    own_steps λ _ it.
+      (any-read was it,
+       inl (read_adds_no_output it 1 ∙ append-nil _ ∙ was.wrote))
+
+pub acquire-returns-else-read : needs.acquire-returns-else-read-goal
+acquire-returns-else-read k =
+    let (it, _, is) = k.read-count.ensures.io in
+    record {
+      plain = tt;
+      io = failed it.call it.is_next
+        (was-error it.call.result _ (sym is ∙ k.in-Err.is));
+    }
+
+-- At the probe limit the whole fixed vector is filled.
+-- antt/lib/native/src/List.antt:117-121.
+--
+-- No successful EOF premise is manufactured on this branch.
+
+pub acquire-returns-then-filled-eq65537 :
+    needs.acquire-returns-then-filled-eq65537-goal
+acquire-returns-then-filled-eq65537 k =
+    let now = k.fill in
+    let bound : length now.buffer ≤ now.filled =
+      omega only (now.invariant.2, k.if-filled-eq65537.is) in
+    let full : take now.filled now.buffer ≡ now.buffer =
+      take_of_length-le now.buffer {i = now.filled} bound in
+    record {
+      plain = tt;
+      io = (
+        (rw full at now.invariant.0),
+        omega only now.invariant.2,
+        λ small. absurd (omega only (small, now.invariant.2)));
+    }
+
+-- The zero-count read supplies ReadAll. Truncating removes the unused
+-- suffix, which a successful read was permitted to modify.
+
+pub acquire-returns-then-count-eq0 :
+    needs.acquire-returns-then-count-eq0-goal
+acquire-returns-then-count-eq0 k =
+    let now = k.fill in
+    let (it, starts, is) = k.read-count.ensures.io in
+    let ended = was-count it.call.result 0 cc in
+    let same :
+        k.borrow-truncate.new
+          ≡ take now.filled now.buffer ++ take 0 k.borrow.new =
+      grind (more-taken (take now.filled now.buffer)
+        k.borrow.new 0, lengths) in
+    record {
+      plain = tt;
+      io = (
+        rw same (read-more now.invariant.0 it 0 _ ended starts),
+        grind lengths,
+        λ _. found-end now.invariant.0 it ended);
+    }
+
+-- This is the positive-count path. The read's at_most and same_length
+-- clauses preserve capacity and protect the addition to filled.
+-- rattle/library/std/src/io.rt:84-95.
+-- rattle/examples/zlib/cli/proofs/Lib.antt:66-75.
+
+pub acquire-fill-preserved : needs.acquire-fill-preserved-goal
+acquire-fill-preserved k =
+    let now = k.fill in
+    let count = k.in-Ok.field-0 in
+    let (it, starts, is) = k.read-count.ensures.io in
+    let more :
+        take k.filled.result k.borrow-deref_mut.new
+          ≡ take now.filled now.buffer ++ take count k.borrow.new =
+      grind (more-taken (take now.filled now.buffer)
+        k.borrow.new count, lengths) in
+    (rw more (read-more now.invariant.0 it count _
+       (was-count it.call.result count cc) starts),
+     grind lengths,
+     grind lengths)

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+
+module(name = "rattle_json")
+
+bazel_dep(name = "rattle")
+
+# Workspace at /opt/site, upstream checkout at /opt/rattle.
+# Upstream precedent: rattle/tests/outside/MODULE.bazel:4-10.
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)

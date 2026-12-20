@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+# The proved binary is compiled by its linked verdict.
+# rattle/bazel/rules.bzl:235-252,463-481
+# rattle/bazel/proofs.bzl:287-291
+
+rattle_binary(
+    name = "result_cli",
+    deps = [
+        "//coilson",
+        "//json_checked",
+        "@rattle//examples/zlib/cli",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "result_cli_test",
+    size = "small",
+    crate = ":result_cli",
+)

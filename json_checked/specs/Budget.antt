@@ -1,0 +1,182 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Public output contract and exact accounting relations.
+--
+-- The public meaning depends only on Coilson's mathematical reader,
+-- writer and admissibility predicates. It is independent of the
+-- operational decomposition into charges and loops.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+use Rattle.coilson.specs.Read as R
+use Rattle.coilson.specs.Write as W
+from Rattle.coilson.specs.Number use IsNumber
+from Rattle.coilson.types use
+    Array, Object, tree-Json as Json,
+    tree-Json-list-back as Items-back,
+    tree-Json-Object-pair-list-back as Members-back
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Pair : Type 0
+Pair = Bytes × Json
+
+-- ---- Independent public contract
+--
+-- coilson/specs/Read.antt:225-274
+-- coilson/specs/Write.antt:35-61
+
+abbrev pub Allowed : Json → ℕ → Type 0
+Allowed j cap =
+    R.Fits 128 j
+    × R.AreUtf8 j
+    × (length (W.write j) ≤ cap)
+
+abbrev pub Written : Json → ℕ → Option Bytes → Type 0
+Written j cap none = ¬ (Allowed j cap)
+Written j cap (some out) =
+    Allowed j cap
+    × (out ≡ W.write j)
+    × (R.read 128 out ≡ some j)
+
+-- ---- Downstream consequences
+--
+-- These declarations are public so another crate can import them.
+-- rattle/docs/REFERENCE.md:13-16,175-177.
+--
+-- The two equalities in Written come from coilson/src/write.rt:9-11.
+
+pub in-budget :
+    (j : Json) (cap : ℕ) (out : Bytes)
+    → Written j cap (some out)
+    → length out ≤ cap
+in-budget j cap out written =
+    subst (λ bytes. length bytes ≤ cap)
+      (sym written.1) written.0.2
+
+-- coilson/specs/Read.antt:29-32
+--
+-- Gives in the None case excludes every admissible expected value.
+-- Our written tree supplies the excluded UTF-8 evidence.
+
+pub reread-gives :
+    (j : Json) (cap : ℕ) (out : Bytes) (r : Option Json)
+    → Written j cap (some out)
+    → R.Gives R.AreUtf8 (R.read 128 out) r
+    → r ≡ some j
+reread-gives j cap out none written given =
+    absurd (given j written.2 written.0.1)
+reread-gives j cap out (some x) written given =
+    sym given.0 ∙ written.2
+
+-- The second premise is exactly read_at_most's within clause.
+-- json_checked/src/lib.rt:28-33.
+-- coilson/src/read.rt:14-15.
+--
+-- In particular a consumer need not establish the output bound
+-- separately or invoke any private Coilson proof.
+
+pub reread :
+    (j : Json) (cap : ℕ) (out : Bytes) (r : Option Json)
+    → Written j cap (some out)
+    → (length out ≤ cap →
+       R.Gives R.AreUtf8 (R.read 128 out) r)
+    → r ≡ some j
+reread j cap out r written within =
+    reread-gives j cap out r written
+      (within (in-budget j cap out written))
+
+-- ---- General exact payment
+--
+-- F and U are separate so that their products follow the recursive
+-- definitions of Fits and AreUtf8 without permuting their fields.
+--
+-- Refusal excludes a valid affordable value. Success establishes both
+-- validity properties and exact conservation of the byte budget.
+
+abbrev pub Pay :
+    Type 0 → Type 0 → ℕ → ℕ → Option ℕ → Type 0
+Pay F U n cap none = ¬ (F × U × (n ≤ cap))
+Pay F U n cap (some left) = F × U × (n + left ≡ cap)
+
+abbrev pub Measured :
+    ℕ → Json → ℕ → Option ℕ → Type 0
+Measured d j cap r =
+    Pay (R.Fits d j) (R.AreUtf8 j) (length (W.write j)) cap r
+
+abbrev pub Plain : ℕ → ℕ → Option ℕ → Type 0
+Plain n cap r = Pay (Unit {0}) (Unit {0}) n cap r
+
+-- coilson/specs/Read.antt:228-232,256-259
+-- coilson/specs/Write.antt:31-39
+-- coilson/specs/Number.antt:60-66
+
+abbrev pub Quoted : Bytes → ℕ → Option ℕ → Type 0
+Quoted text cap r =
+    Pay (Unit {0}) (IsUtf8 text)
+      (length (W.string text)) cap r
+
+abbrev pub Numeric : Bytes → ℕ → Option ℕ → Type 0
+Numeric text cap r =
+    Pay (IsNumber text) (Unit {0}) (length text) cap r
+
+-- ---- Slice models
+--
+-- The back conversions are the ones used by Coilson's public
+-- ListIsUtf8 and MemberListIsUtf8.
+-- coilson/specs/Read.antt:7-13,246-250.
+
+abbrev pub arr : List Json → Json
+arr xs = Array (Items-back xs)
+
+abbrev pub obj : List Pair → Json
+obj xs = Object (Members-back xs)
+
+-- Empty containers pay both delimiters immediately.
+-- Nonempty containers pay one now and one in the first comma slot.
+
+abbrev pub fee : ℕ → ℕ
+fee n = cond (eqb n 0) 2 1
+
+-- coilson/specs/Write.antt:43-61
+--
+-- Each array element pays a comma slot and the value.
+-- Each object member pays a comma slot, a colon, the quoted decoded
+-- name and the value.
+
+abbrev pub Element :
+    ℕ → Json → ℕ → Option ℕ → Type 0
+Element d x cap r =
+    Pay (R.Fits d x) (R.AreUtf8 x)
+      (1 + length (W.write x)) cap r
+
+abbrev pub Member :
+    ℕ → Pair → ℕ → Option ℕ → Type 0
+Member d p cap r =
+    Pay (R.Fits d p.1) (IsUtf8 p.0 × R.AreUtf8 p.1)
+      (2 + length (W.string p.0) + length (W.write p.1)) cap r
+
+abbrev pub item-bytes : List Json → ℕ
+item-bytes xs = length (W.more_items (Items-back xs))
+
+abbrev pub member-bytes : List Pair → ℕ
+member-bytes xs = length (W.more_members (Members-back xs))
+
+abbrev pub Items :
+    ℕ → List Json → ℕ → Option ℕ → Type 0
+Items d xs cap r =
+    Pay (R.ItemsFit d (Items-back xs)) (R.ListIsUtf8 xs)
+      (item-bytes xs) cap r
+
+abbrev pub Members :
+    ℕ → List Pair → ℕ → Option ℕ → Type 0
+Members d xs cap r =
+    Pay (R.MembersFit d (Members-back xs)) (R.MemberListIsUtf8 xs)
+      (member-bytes xs) cap r

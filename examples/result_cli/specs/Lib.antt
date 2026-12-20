@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The externally observable meaning of result_cli.
+--
+-- The requested name, status codes, depth and budgets are fixed here.
+-- No operational helper from src/main.rt defines the answer.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.cli.specs use Moved
+from Rattle.cli.specs.Filter use Exits, NoneFailed, ReadAll
+use Rattle.coilson.specs.Read as R
+from Rattle.coilson.types use
+    Array, Bool as Truth, Null, Number as Numeric, Object, String as Text,
+    tree-Json as Json,
+    tree-Json-Object-pair-list-back as Members-back
+from Rattle.json_checked.specs use Bytes, Pair, classify, hits
+use Rattle.json_checked.specs.Budget as B
+from Rattle.json_checked.types use Lookup, Missing, Found, Duplicate
+from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out
+from RattleGenerated.Prelude use Result, Ok, Err
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- The pure projection
+
+abbrev pub Reply : Type 0
+Reply = Result Bytes ℕ
+
+-- Status 5 requires proof that the selected value is inadmissible
+-- or exceeds the output cap, by the refusal clause of Written.
+-- json_checked/specs/Budget.antt:36-47.
+
+abbrev pub Render : Json → ℕ → Reply → Type 0
+Render j cap (Ok out) = B.Written j cap (some out)
+Render j cap (Err status) = (status ≡ 5) × B.Written j cap none
+
+-- Decoded bytes for the ASCII string "result".
+-- The projection specifies its key independently of find.
+--
+-- json_checked/specs/Lib.antt:34-46,83-116.
+-- hits collects the values of all matching members in order.
+
+abbrev pub wanted : List Pair → Lookup Json
+wanted fields =
+    classify (hits [ 114, 101, 115, 117, 108, 116 ] fields)
+
+abbrev pub Choice : Lookup Json → Reply → Type 0
+Choice Missing answer = answer ≡ Err 3
+Choice Duplicate answer = answer ≡ Err 4
+Choice (Found value) answer = Render value 65536 answer
+
+-- A member slice must be the actual list carried by the root object.
+-- The generated recursive list conversion is described in
+-- rattle/compiler/proving/statements/README.md:492-502.
+-- See also coilson/specs/Read.antt:7-13,249-250.
+
+abbrev pub Route : Json → Reply → Type 0
+Route Null answer = answer ≡ Err 2
+Route (Truth _) answer = answer ≡ Err 2
+Route (Numeric _) answer = answer ≡ Err 2
+Route (Text _) answer = answer ≡ Err 2
+Route (Array _) answer = answer ≡ Err 2
+Route (Object members) answer =
+    (fields : List Pair)
+    × (members ≡ Members-back fields)
+    × Choice (wanted fields) answer
+
+abbrev pub Decoded : Option Json → Reply → Type 0
+Decoded none answer = answer ≡ Err 2
+Decoded (some tree) answer = Route tree answer
+
+-- Both clauses of the actual adapter are preserved.
+-- json_checked/src/lib.rt:27-38.
+-- The grammar's result is qualified by R.AreUtf8.
+-- coilson/specs/Read.antt:29-32.
+
+pub record Selected (raw : Bytes) (answer : Reply) : Type 0 where
+  pub root : Option Json
+  pub over : 65536 < length raw → root ≡ none
+  pub within :
+      length raw ≤ 65536 →
+      R.Gives R.AreUtf8 (R.read 128 raw) root
+  pub decision : Decoded root answer
+
+-- ---- Input acquisition
+--
+-- Moved records successful transfers, all input bytes and no output.
+-- rattle/examples/zlib/cli/specs/Lib.antt:11-16.
+--
+-- If the probe byte was not reached, EOF must have been observed.
+-- At 65,537 bytes the reader may stop immediately.
+
+abbrev pub Got : List Exchange → Option Bytes → Type 0
+Got calls none = ¬ NoneFailed calls
+Got calls (some raw) =
+    Moved calls raw []
+    × (length raw ≤ 65537)
+    × (length raw ≤ 65536 → ReadAll calls)
+
+-- ---- Observable program behavior
+--
+-- Success is the predicate supplied to OnCourse. Before EOF the
+-- program must have written nothing. Afterwards every written prefix
+-- must be extendible to a successful compact representation.
+
+abbrev pub Success : Bytes → Bytes → Type 0
+Success input output =
+    (length input ≤ 65536)
+    × Selected input (Ok output)
+
+abbrev pub Done : ℕ → Bytes → Bytes → Type 0
+Done status input output =
+    (length input ≤ 65536)
+    × (((status ≡ 0) × Selected input (Ok output))
+       ⊎ ((output ≡ []) × Selected input (Err status)))
+
+-- Normal reads and writes use the upstream Exits predicate.
+-- rattle/examples/zlib/cli/specs/Filter.antt:38-52.
+--
+-- Overflow is the one successful acquisition that need not see EOF.
+-- It must have received exactly the probe length and written nothing.
+
+abbrev pub Ends : ℕ → List Exchange → Type 0
+Ends status calls =
+    ((status ≡ 2)
+      × NoneFailed calls
+      × (length (bytes_in 0 calls) ≡ 65537)
+      × (bytes_out 1 calls ≡ []))
+    ⊎ Exits (Done status) calls status

@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- This deliberately imports the public theorem from an external
+-- Bazel repository. No private proof module is imported.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.probe.crate.needs {𝓁} as needs
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.json_checked.specs.Budget as B
+
+-- Apply the public writer contract and reread theorem.
+-- json_checked/specs/Budget.antt:36-47,86-94.
+-- json_checked/src/budget.rt:178-186.
+-- json_checked/src/lib.rt:27-38.
+--
+-- Refusing an Allowed value contradicts Written's None direction.
+
+pub replay-returns-else-write_at_most :
+    needs.replay-returns-else-write_at_most-goal
+replay-returns-else-write_at_most k allowed =
+    let refused = rw k.in-None.is at k.write_at_most-bytes.ensures.value in
+    absurd (refused allowed)
+
+-- The consumer supplies read_at_most's actual within clause directly.
+-- Vec::as_slice preserves the wire model.
+-- rattle/library/alloc/src/vec.rt:189-195.
+
+pub replay-returns : needs.replay-returns-goal
+replay-returns k _ =
+    let written =
+      rw k.in-Some.is at k.write_at_most-bytes.ensures.value in
+    let within =
+      rw k.as_slice-wire.ensures.value at k.read_at_most.ensures.within in
+    B.reread k.args.j.now 4 k.in-Some.field-0
+      k.read_at_most.result written within

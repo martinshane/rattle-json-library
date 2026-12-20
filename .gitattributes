@@ -1,0 +1,11 @@
+# AnTT requires LF line endings.
+* text=auto eol=lf
+
+*.rt linguist-language=Rust
+*.antt text eol=lf
+
+# Preserve the verified upstream bytes in every checkout.
+coilson/** -text
+cli/** -text
+LICENSE -text
+third_party/coilson/NOTICE -text

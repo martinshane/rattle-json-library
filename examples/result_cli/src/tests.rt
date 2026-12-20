@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{render, select};
+use coilson::Json;
+
+fn rejected(raw: &[u8], expected: u8) {
+    let Err(code) = select(raw) else {
+        panic!();
+    };
+    assert!(code == expected);
+}
+
+fn accepted(raw: &[u8], expected: &[u8]) {
+    let Ok(out) = select(raw) else {
+        panic!();
+    };
+    assert!(out.as_slice() == expected);
+}
+
+#[test]
+fn selection() {
+    accepted(b"{\"result\":7,\"reason\":8}", b"7");
+    accepted(b"{\"reason\":8,\"result\":7}", b"7");
+    accepted(b"{\"result\":null}", b"null");
+    accepted(b"{\"\\u0072esult\":true}", b"true");
+    accepted(b"{\"result\":1E+00}", b"1E+00");
+
+    accepted(
+        b"{\"result\":{\"x\":1, \"x\":-0}}",
+        b"{\"x\":1,\"x\":-0}",
+    );
+
+    accepted(b"{\"x\":1,\"x\":2,\"result\":0}", b"0");
+}
+
+#[test]
+fn refusals() {
+    rejected(b"", 2);
+    rejected(b"null", 2);
+    rejected(b"[]", 2);
+    rejected(b"{\"result\":01}", 2);
+    rejected(b"{\"result\":\"\\ud800\"}", 2);
+    rejected(b"{\"result\":\"\xc0\xaf\"}", 2);
+
+    rejected(b"{}", 3);
+    rejected(b"{\"Result\":0}", 3);
+    rejected(b"{\"x\":{\"result\":0}}", 3);
+
+    rejected(b"{\"result\":1,\"result\":1}", 4);
+    rejected(b"{\"result\":1,\"\\u0072esult\":2}", 4);
+}
+
+#[test]
+fn writer_status() {
+    let tree = Json::Null;
+
+    let Err(code) = render(&tree, 3) else {
+        panic!();
+    };
+    assert!(code == 5);
+
+    let Ok(out) = render(&tree, 4) else {
+        panic!();
+    };
+    let expected: &[u8] = b"null";
+    assert!(out.as_slice() == expected);
+}

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Checked access to Coilson trees.
+//!
+//! The input cap counts wire bytes, including surrounding whitespace.
+//! Object lookup compares decoded UTF-8 bytes without normalization.
+//! Numbers retain their spelling in the tree.
+//!
+//! write_at_most caps compact wire bytes independently of the input cap.
+//! No theorem here claims compact rewriting never grows the input.
+
+#![targets("x86_64-linux")]
+
+mod budget;
+
+pub use budget::write_at_most;
+use coilson::{Json, Number};
+
+ghost { use Rattle.coilson.specs.Read as reading };
+ghost { use Rattle.core.specs.Numbers.Decimal as decimal };
+ghost { from Rattle.core.specs.Traits.Cmp use text_eq };
+
+/// Reject oversized inputs before calling the parser.
+///
+/// The within-cap contract preserves Coilson's UTF-8 qualification.
+/// See coilson/src/read.rt:14-18 and coilson/specs/Read.antt:29-32.
+#[total]
+pub fn read_at_most(text: &[u8], max_bytes: usize) -> Option<Json>
+    ensures over { max_bytes < length text.now → result ≡ None }
+    ensures within {
+        length text.now ≤ max_bytes →
+        reading.Gives reading.AreUtf8 (reading.read 128 text.now) result
+    }
+{
+    if text.len() > max_bytes {
+        return None;
+    }
+    coilson::read(text)
+}
+
+/// Zero, exactly one, or at least two occurrences of the requested name.
+#[derive(Drop)]
+pub enum Lookup<T> {
+    Missing,
+    Found(T),
+    Duplicate,
+}
+
+// The local transition is separate from the mathematical specification
+// of all matching members.
+//
+// String::as_str preserves the byte model.
+// rattle/library/std/src/string.rt:128-134
+//
+// PartialEq for &str uses text_eq.
+// rattle/library/core/specs/Impls/Containers.antt:145-146
+#[total]
+fn visit<'a>(
+    state: Lookup<&'a Json>,
+    item: &'a (String, Json),
+    name: &str,
+) -> Lookup<&'a Json>
+    ensures {
+        specs.observe result ≡ specs.update
+            (text_eq item.now.0 name.now) item.now.1 (specs.observe state)
+    }
+{
+    if !(item.0.as_str() == name) {
+        return state;
+    }
+    match state {
+        Lookup::Missing => return Lookup::Found(&item.1),
+        Lookup::Found(_) => return Lookup::Duplicate,
+        Lookup::Duplicate => return Lookup::Duplicate,
+    }
+}
+
+/// Search the immediate members of one object.
+///
+/// A unique JSON null is Found(Json::Null). Two matching names are
+/// Duplicate even if the associated values are identical. Repetitions
+/// of any other name have no effect.
+///
+/// Call with the slice of a Json::Object. The returned borrow is tied
+/// to the members, independently of the lifetime of the search name.
+#[total]
+pub fn unique<'a>(members: &'a [(String, Json)], name: &str) -> Lookup<&'a Json>
+    ensures {
+        specs.observe result ≡ specs.classify (specs.hits name.now members.now)
+    }
+{
+    let mut state = Lookup::Missing;
+    for item in members {
+        state = visit(state, item, name);
+    }
+    state
+}
+
+/// Convert a JSON number written as an unsigned decimal integer.
+///
+/// A minus sign, including -0, fails. Fractions, exponents and values
+/// greater than u64::MAX fail.
+#[total]
+pub fn as_u64(n: &Number) -> Option<u64>
+    ensures {
+        (v : ℕ) → (result ≡ Some v) ↔
+        (decimal.ReadsAs n.now.text v × v ≤ 2 ^ 64 - 1)
+    }
+{
+    let text = n.as_str();
+    text.parse::<u64>().ok()
+}
+
+/// Convert a JSON number written as a signed decimal integer.
+///
+/// -0 maps to zero. Fractions, exponents and values outside the signed
+/// 64-bit range fail. Conversion leaves the original spelling intact.
+#[total]
+pub fn as_i64(n: &Number) -> Option<i64>
+    ensures {
+        (v : ℤ) → (result ≡ Some v) ↔
+        decimal.ReadsAsInteger (2 ^ 63 - 1) n.now.text v
+    }
+{
+    let text = n.as_str();
+    text.parse::<i64>().ok()
+}
+
+#[cfg(test)]
+mod tests;
