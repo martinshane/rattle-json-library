@@ -26,7 +26,13 @@ Bazel module that imports the library and its public round-trip theorem.
 Coilson differential comparison agreed on 71 of 71 cases, and all
 14 deliberate proof mutations were rejected.
 
-**Hosted CI on the 16 GB runner is pending.** <<CI>>
+**Hosted CI passed.** [Run 50588785621](https://github.com/martinshane/rattle-json-library/actions/runs/50588785621) checked commit
+`ed81564` on a GitHub-hosted `ubuntu-24.04` runner in 42 minutes:
+all four build targets, all three test targets, 71 of 71 differential
+cases, the linked process tests and the separate downstream module.
+That run used the private-repository runner size (7.6 GiB of memory);
+each check mode peaked at 7.32 GB of cgroup memory. The 14 mutation
+results come from local runs, not from hosted CI.
 
 ## Example
 
